@@ -94,3 +94,13 @@ sugerido pelo nome (integra → painel/projeto → crm).
 - Comparar com o lado CRM/iPaaS (monitor do iPaaS, P3).
 - Histórico das leituras (hoje é retrato ao vivo; `protheus_coletas` só loga).
 - Disparar o Sincronizar a partir da tela (a REST é só leitura, de propósito).
+
+## Visual (25/11/2026)
+- A aba tinha cores claras fixas (#fff/#0f172a) num app de tema escuro: título do cartão
+  e número da proposta sumiam (texto claro sobre branco). CSS `.core-*` agora usa só as
+  variáveis do tema (`--tsc-s1..s4`, `--tsc-t1..t3`, `--tsc-line`, `--tsc-ok/warn/err`).
+- Trilha em **grade** (3 colunas; 6 em tela ≥1900px; 2/1 no estreito) em vez de faixa com
+  rolagem lateral; cada cartão tem o **número do passo** colorido pelo status (as setas saíram).
+- Cartão: selo OK/Atenção numa linha própria (não esmaga mais o título), subtítulo em até
+  2 linhas, valores quebram linha em vez de "…"; UUID (messageId) aparece com 8 caracteres +
+  title com o valor cheio — o messageId completo fica no cabeçalho da proposta.

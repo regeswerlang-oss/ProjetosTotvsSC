@@ -491,73 +491,90 @@
   html[data-largura="cheia"] .app-wrap { max-width: none; }
 
   /* ── Protótipo Core ─────────────────────────────────────────────────────── */
-  .core-grid { display:grid; grid-template-columns: 300px minmax(0,1fr); gap:14px; align-items:start; }
+  /* 25/11/2026: a aba nasceu com cores CLARAS fixas (#fff, #0f172a) dentro de
+     um app de tema ESCURO (tailwind.config inverte o slate). Resultado: texto
+     slate-800 (claro) sobre cartão branco — título sumindo. Agora tudo sai das
+     variáveis --tsc-* do tema; não volte a fixar #fff/#0f172a aqui. */
+  .core-grid { display:grid; grid-template-columns: 300px minmax(0,1fr); gap:16px; align-items:start; }
   @media (max-width: 1100px) { .core-grid { grid-template-columns: 1fr; } }
   .core-fila { position: sticky; top: 86px; max-height: calc(100vh - 110px); display:flex; flex-direction:column; }
   .core-lista { overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding-right:2px; }
   .core-kpis { display:grid; grid-template-columns: repeat(4,1fr); gap:6px; margin-bottom:8px; }
-  .core-kpi { border:1px solid #e3eaf0; border-radius:10px; padding:6px 4px; text-align:center; background:#fff; }
-  .core-kpi b { display:block; font-size:18px; line-height:1.1; }
-  .core-kpi span { font-size:10px; color:#64748b; }
-  .core-kpi.core-ok b { color:#047857; } .core-kpi.core-alerta b { color:#b45309; } .core-kpi.core-erro b { color:#be123c; }
-  .core-item { text-align:left; width:100%; border:1px solid #e3eaf0; border-left-width:4px; border-radius:10px; padding:7px 9px; background:#fff; transition: transform .12s, box-shadow .12s; }
-  .core-item:hover { transform: translateX(2px); box-shadow: 0 4px 14px -8px rgba(0,34,51,.35); }
-  .core-item.is-sel { background:#eef9ff; border-color:#38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,.25); }
-  .core-item.core-ok { border-left-color:#10b981; } .core-item.core-alerta { border-left-color:#f59e0b; } .core-item.core-erro { border-left-color:#e11d48; }
-  .core-dot { display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px; border-radius:99px; font-size:9px; font-weight:800; color:#fff; background:#94a3b8; }
-  .core-dot.core-ok { background:#10b981; } .core-dot.core-alerta { background:#f59e0b; } .core-dot.core-erro { background:#e11d48; } .core-dot.core-na { background:#cbd5e1; color:#475569; }
-  .core-badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:.02em; white-space:nowrap; background:#e2e8f0; color:#475569; }
-  .core-badge.core-ok { background:#d1fae5; color:#065f46; } .core-badge.core-alerta { background:#fef3c7; color:#92400e; }
-  .core-badge.core-erro { background:#ffe4e6; color:#9f1239; } .core-badge.core-info { background:#e0f2fe; color:#075985; }
-  .core-vazio { border:1px dashed #cbd5e1; border-radius:14px; padding:40px 24px; text-align:center; background:#fff; }
-  .core-cab { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; background:#fff; border:1px solid #e3eaf0; border-radius:14px; padding:12px 16px; margin-bottom:12px; border-left:4px solid #3de3ff; }
-  .core-fluxo { display:flex; align-items:stretch; gap:4px; overflow-x:auto; padding:4px 2px 8px; }
-  .core-seta { align-self:center; font-size:26px; color:#cbd5e1; line-height:1; padding:0 2px; }
-  .core-seta.core-ok { color:#10b981; } .core-seta.core-erro { color:#e11d48; } .core-seta.core-alerta { color:#f59e0b; }
-  .core-card { flex:1 1 0; min-width:190px; text-align:left; background:#fff; border:1px solid #e3eaf0; border-top:4px solid #cbd5e1; border-radius:14px; padding:10px 12px; display:flex; flex-direction:column; gap:6px; transition: transform .14s, box-shadow .14s; cursor:pointer; }
-  .core-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px -14px rgba(0,34,51,.45); }
-  .core-card.is-aberto { box-shadow: 0 0 0 2px rgba(56,189,248,.35), 0 10px 24px -14px rgba(0,34,51,.45); }
-  .core-card.core-ok { border-top-color:#10b981; } .core-card.core-alerta { border-top-color:#f59e0b; } .core-card.core-erro { border-top-color:#e11d48; background:#fff7f8; } .core-card.core-na { opacity:.85; }
-  .core-card-kpis { display:grid; grid-template-columns: 1fr 1fr; gap:4px 10px; }
+  .core-kpi { border:1px solid var(--tsc-line); border-radius:10px; padding:8px 4px; text-align:center; background:var(--tsc-s2); }
+  .core-kpi b { display:block; font-size:20px; line-height:1.1; color:var(--tsc-t1); }
+  .core-kpi span { font-size:10px; color:var(--tsc-t2); }
+  .core-kpi.core-ok b { color:var(--tsc-ok); } .core-kpi.core-alerta b { color:var(--tsc-warn); } .core-kpi.core-erro b { color:var(--tsc-err); }
+  .core-item { text-align:left; width:100%; border:1px solid var(--tsc-line); border-left-width:4px; border-radius:10px; padding:8px 10px; background:var(--tsc-s2); transition: transform .12s, box-shadow .12s, background .12s; }
+  .core-item:hover { transform: translateX(2px); background:var(--tsc-s3); }
+  .core-item.is-sel { background:rgba(0,219,255,.08); border-color:var(--tsc-blue); box-shadow: 0 0 0 1px var(--tsc-blue); }
+  .core-item.core-ok { border-left-color:var(--tsc-ok); } .core-item.core-alerta { border-left-color:var(--tsc-warn); } .core-item.core-erro { border-left-color:var(--tsc-err); }
+  .core-dot { display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:99px; font-size:9px; font-weight:800; color:#0a0c12; background:var(--tsc-t3); }
+  .core-dot.core-ok { background:var(--tsc-ok); } .core-dot.core-alerta { background:var(--tsc-warn); } .core-dot.core-erro { background:var(--tsc-err); color:#fff; } .core-dot.core-na { background:var(--tsc-s4); color:var(--tsc-t2); }
+  .core-badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:10px; font-weight:700; letter-spacing:.03em; white-space:nowrap; background:var(--tsc-s4); color:var(--tsc-t2); }
+  .core-badge.core-ok { background:rgba(34,197,94,.15); color:#4ade80; } .core-badge.core-alerta { background:rgba(245,158,11,.15); color:#fbbf24; }
+  .core-badge.core-erro { background:rgba(239,68,68,.15); color:#f87171; } .core-badge.core-info { background:rgba(56,189,248,.15); color:#7dd3fc; }
+  .core-vazio { border:1px dashed var(--tsc-line2); border-radius:14px; padding:40px 24px; text-align:center; background:var(--tsc-s1); }
+  .core-cab { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; flex-wrap:wrap; background:var(--tsc-s1); border:1px solid var(--tsc-line); border-radius:14px; padding:14px 18px; margin-bottom:12px; border-left:4px solid var(--tsc-blue); }
+  .core-cab-num { font-family:'TOTVS','Inter',sans-serif; font-weight:700; font-size:26px; line-height:1.1; color:var(--tsc-t1); }
+  .core-cab-ids { display:grid; grid-template-columns:auto auto; gap:2px 10px; font-size:11px; color:var(--tsc-t2); text-align:right; }
+  .core-cab-ids code { font-family:var(--tsc-mono); color:var(--tsc-t1); font-size:11px; }
+  /* trilha: grade que quebra linha em vez de rolar de lado; cada cartão tem o
+     número do passo, então não precisa de seta entre eles */
+  .core-fluxo { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:10px; padding:2px 0 10px; }
+  @media (min-width: 1900px) { .core-fluxo { grid-template-columns: repeat(6, minmax(0,1fr)); } }
+  @media (max-width: 900px)  { .core-fluxo { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  @media (max-width: 560px)  { .core-fluxo { grid-template-columns: 1fr; } }
+  .core-seta { display:none; }
+  .core-card { position:relative; text-align:left; background:var(--tsc-s1); border:1px solid var(--tsc-line); border-top:3px solid var(--tsc-t3); border-radius:14px; padding:12px 14px; display:flex; flex-direction:column; gap:8px; transition: transform .14s, box-shadow .14s, background .14s; cursor:pointer; min-width:0; color:var(--tsc-t1); }
+  .core-card:hover { transform: translateY(-2px); background:var(--tsc-s2); box-shadow: 0 12px 28px -18px rgba(0,0,0,.9); }
+  .core-card.is-aberto { box-shadow: 0 0 0 1px var(--tsc-blue), 0 12px 28px -18px rgba(0,0,0,.9); background:var(--tsc-s2); }
+  .core-card.core-ok { border-top-color:var(--tsc-ok); } .core-card.core-alerta { border-top-color:var(--tsc-warn); }
+  .core-card.core-erro { border-top-color:var(--tsc-err); background:rgba(239,68,68,.06); }
+  .core-card-topo { display:flex; align-items:center; gap:8px; }
+  .core-passo { display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:99px; font-size:11px; font-weight:800; background:var(--tsc-s4); color:var(--tsc-t1); flex:none; }
+  .core-card.core-ok .core-passo { background:var(--tsc-ok); color:#0a0c12; } .core-card.core-alerta .core-passo { background:var(--tsc-warn); color:#0a0c12; } .core-card.core-erro .core-passo { background:var(--tsc-err); color:#fff; }
+  .core-card-titulo { font-weight:700; font-size:14px; line-height:1.25; color:var(--tsc-t1); }
+  .core-card-sub { font-size:11px; color:var(--tsc-t2); line-height:1.3; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .core-card-kpis { display:grid; grid-template-columns: 1fr 1fr; gap:6px 12px; }
   .core-card-kpis div { display:flex; flex-direction:column; min-width:0; }
-  .core-card-kpis span { font-size:10px; color:#64748b; } .core-card-kpis b { font-size:12px; color:#0f172a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .core-card-resumo { font-size:11px; color:#475569; border-top:1px dashed #e2e8f0; padding-top:4px; }
-  .core-card-toque { font-size:10px; color:#0284c7; margin-top:auto; text-align:right; }
-  .core-detalhe { background:#fff; border:1px solid #e3eaf0; border-radius:14px; padding:14px 16px; margin:4px 0 14px; border-left:4px solid #cbd5e1; animation: gp-fade .25s ease; }
-  .core-detalhe.core-ok { border-left-color:#10b981; } .core-detalhe.core-alerta { border-left-color:#f59e0b; } .core-detalhe.core-erro { border-left-color:#e11d48; }
-  .core-detalhe h4 { font-size:12px; font-weight:700; color:#0f172a; text-transform:uppercase; letter-spacing:.04em; margin:0 0 6px; }
-  .core-campos { display:grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap:6px 12px; }
-  .core-campo { border-bottom:1px dotted #e2e8f0; padding:3px 0; min-width:0; }
-  .core-campo-rot { font-size:10px; color:#64748b; } .core-campo-rot code { font-size:9px; color:#94a3b8; }
-  .core-campo-val { font-size:12px; color:#0f172a; word-break:break-word; }
-  .core-memo { margin-top:8px; font-size:12px; } .core-memo summary { cursor:pointer; color:#0369a1; }
-  .core-memo pre, .core-pre { background:#0b1f33; color:#d7f3ff; border-radius:10px; padding:10px 12px; font-size:11px; line-height:1.4; overflow:auto; max-height:420px; white-space:pre-wrap; word-break:break-word; }
-  .core-pre-erro { background:#4c0519; color:#ffe4e6; }
-  .core-ov { border:1px solid #e3eaf0; border-radius:10px; padding:8px 10px; margin-top:6px; background:#fafcfe; }
-  .core-ov summary { cursor:pointer; font-size:12px; color:#0f172a; }
+  .core-card-kpis span { font-size:10px; color:var(--tsc-t2); text-transform:uppercase; letter-spacing:.03em; }
+  .core-card-kpis b { font-size:13px; color:var(--tsc-t1); font-weight:600; overflow-wrap:anywhere; line-height:1.25; }
+  .core-card-kpis b.core-mono { font-family:var(--tsc-mono); font-size:11px; }
+  .core-card-resumo { font-size:11px; color:var(--tsc-t2); border-top:1px dashed var(--tsc-line2); padding-top:6px; }
+  .core-card-resumo div { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .core-card-toque { font-size:11px; color:var(--tsc-blue); margin-top:auto; text-align:right; }
+  .core-detalhe { background:var(--tsc-s1); border:1px solid var(--tsc-line); border-radius:14px; padding:16px 18px; margin:4px 0 14px; border-left:4px solid var(--tsc-t3); animation: gp-fade .25s ease; color:var(--tsc-t1); }
+  .core-detalhe.core-ok { border-left-color:var(--tsc-ok); } .core-detalhe.core-alerta { border-left-color:var(--tsc-warn); } .core-detalhe.core-erro { border-left-color:var(--tsc-err); }
+  .core-detalhe h4 { font-size:12px; font-weight:700; color:var(--tsc-t1); text-transform:uppercase; letter-spacing:.05em; margin:0 0 8px; }
+  .core-campos { display:grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap:6px 14px; }
+  .core-campo { border-bottom:1px dotted var(--tsc-line2); padding:4px 0; min-width:0; }
+  .core-campo-rot { font-size:10px; color:var(--tsc-t2); } .core-campo-rot code { font-size:9px; color:var(--tsc-t3); }
+  .core-campo-val { font-size:12px; color:var(--tsc-t1); word-break:break-word; }
+  .core-memo { margin-top:8px; font-size:12px; } .core-memo summary { cursor:pointer; color:var(--tsc-blue); }
+  .core-memo pre, .core-pre { background:#060912; color:#d7f3ff; border:1px solid var(--tsc-line); border-radius:10px; padding:10px 12px; font-size:11px; line-height:1.45; overflow:auto; max-height:420px; white-space:pre-wrap; word-break:break-word; font-family:var(--tsc-mono); }
+  .core-pre-erro { background:rgba(239,68,68,.1); color:#fecaca; border-color:rgba(239,68,68,.35); }
+  .core-ov { border:1px solid var(--tsc-line); border-radius:10px; padding:8px 10px; margin-top:6px; background:var(--tsc-s2); }
+  .core-ov summary { cursor:pointer; font-size:12px; color:var(--tsc-t1); }
   .core-tab { width:100%; border-collapse:collapse; font-size:11px; }
-  .core-tab th { text-align:left; font-weight:600; color:#475569; padding:4px 6px; border-bottom:1px solid #e2e8f0; white-space:nowrap; }
-  .core-tab td { padding:3px 6px; border-bottom:1px solid #f1f5f9; vertical-align:top; }
-  .core-tab tr.core-zero td { color:#92400e; background:#fffbeb; }
-  .core-conc-cab { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:6px 0 8px; }
-  .core-conc-cab h3 { font-size:15px; font-weight:700; color:#0f172a; }
-  .core-chip { font-size:11px; padding:3px 10px; border-radius:99px; border:1px solid #cbd5e1; background:#fff; color:#475569; }
-  .core-chip.is-on { background:#0b1f33; color:#fff; border-color:#0b1f33; }
+  .core-tab th { text-align:left; font-weight:600; color:var(--tsc-t2); padding:5px 6px; border-bottom:1px solid var(--tsc-line2); white-space:nowrap; }
+  .core-tab td { padding:4px 6px; border-bottom:1px solid var(--tsc-line); vertical-align:top; color:var(--tsc-t1); }
+  .core-tab tr.core-zero td { color:#fbbf24; background:rgba(245,158,11,.08); }
+  .core-tab code, .core-campo-val code { color:var(--tsc-blue); font-family:var(--tsc-mono); }
+  .core-conc-cab { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0 8px; }
+  .core-conc-cab h3 { font-size:15px; font-weight:700; color:var(--tsc-t1); }
+  .core-chip { font-size:11px; padding:3px 10px; border-radius:99px; border:1px solid var(--tsc-line2); background:var(--tsc-s2); color:var(--tsc-t2); }
+  .core-chip.is-on { background:var(--tsc-blue); color:#0a0c12; border-color:var(--tsc-blue); font-weight:600; }
   .core-conc-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap:10px; }
-  .core-conc { background:#fff; border:1px solid #e3eaf0; border-left:4px solid #cbd5e1; border-radius:12px; padding:10px 12px; cursor:pointer; transition: transform .12s, box-shadow .12s; }
-  .core-conc:hover { transform: translateY(-1px); box-shadow: 0 8px 20px -14px rgba(0,34,51,.45); }
-  .core-conc.is-aberto { box-shadow: 0 0 0 2px rgba(56,189,248,.3); }
-  .core-conc.core-ok { border-left-color:#10b981; } .core-conc.core-alerta { border-left-color:#f59e0b; } .core-conc.core-erro { border-left-color:#e11d48; background:#fff7f8; } .core-conc.core-info { border-left-color:#38bdf8; }
-  .core-conc-cod { font-family: ui-monospace, monospace; font-size:10px; font-weight:800; background:#0b1f33; color:#fff; border-radius:6px; padding:2px 6px; }
+  .core-conc { background:var(--tsc-s1); border:1px solid var(--tsc-line); border-left:4px solid var(--tsc-t3); border-radius:12px; padding:10px 12px; cursor:pointer; transition: transform .12s, background .12s; color:var(--tsc-t1); }
+  .core-conc:hover { transform: translateY(-1px); background:var(--tsc-s2); }
+  .core-conc.is-aberto { box-shadow: 0 0 0 1px var(--tsc-blue); }
+  .core-conc.core-ok { border-left-color:var(--tsc-ok); } .core-conc.core-alerta { border-left-color:var(--tsc-warn); } .core-conc.core-erro { border-left-color:var(--tsc-err); background:rgba(239,68,68,.06); } .core-conc.core-info { border-left-color:var(--tsc-info); }
+  .core-conc-cod { font-family:var(--tsc-mono); font-size:10px; font-weight:800; background:var(--tsc-s4); color:var(--tsc-t1); border-radius:6px; padding:2px 6px; }
   .core-conc-eo { display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-top:6px; }
-  .core-conc-eo div { display:flex; flex-direction:column; min-width:0; } .core-conc-eo span { font-size:10px; color:#64748b; } .core-conc-eo b { font-size:11px; color:#0f172a; font-weight:600; word-break:break-word; }
-  .core-conc-mais { font-size:12px; color:#334155; border-top:1px dashed #e2e8f0; margin-top:8px; padding-top:8px; }
-  .core-btn { font-size:11px; padding:4px 10px; border-radius:8px; background:#0b1f33; color:#fff; }
-  .core-btn:hover { background:#153a5b; }
-  /* cores explícitas: a aba não depende das utilities do Tailwind para ser legível */
-  .core-card, .core-conc, .core-cab, .core-detalhe, .core-item, .core-vazio { color:#0f172a; }
-  .core-tab td { color:#1e293b; } .core-tab code, .core-campo-val code { color:#0b1f33; }
-  .core-conc-cab h3, .core-detalhe h4 { color:#0f172a; }
+  .core-conc-eo div { display:flex; flex-direction:column; min-width:0; } .core-conc-eo span { font-size:10px; color:var(--tsc-t2); } .core-conc-eo b { font-size:11px; color:var(--tsc-t1); font-weight:600; word-break:break-word; }
+  .core-conc-mais { font-size:12px; color:var(--tsc-t2); border-top:1px dashed var(--tsc-line2); margin-top:8px; padding-top:8px; }
+  .core-btn { font-size:11px; padding:4px 10px; border-radius:8px; background:var(--tsc-blue); color:#0a0c12; font-weight:600; }
+  .core-btn:hover { filter:brightness(1.1); }
 </style>
 <script>
   // Antes do primeiro desenho: sem "pulo" de largura ao carregar.
@@ -18297,15 +18314,15 @@ function coreTrilhaHTML() {
   const r = t.resumo || {};
   const cab = `
     <div class="core-cab">
-      <div>
+      <div class="min-w-0">
         <div class="text-[11px] uppercase tracking-wider text-slate-500">Proposta</div>
-        <div class="text-lg font-semibold text-slate-800">${escapeHtml(r.numeroProposta || t.za3?.ZA3_IDCRM || '—')}</div>
-        <div class="text-xs text-slate-600">${escapeHtml(r.clienteNome || '')} ${r.cliente ? `· ${escapeHtml(r.cliente)}/${escapeHtml(r.clienteLoja || '')}` : ''}</div>
+        <div class="core-cab-num">${escapeHtml(r.numeroProposta || t.za3?.ZA3_IDCRM || '—')}</div>
+        <div class="text-sm text-slate-700 mt-0.5">${escapeHtml(r.clienteNome || '')}${r.cliente ? ` <span class="text-slate-500">· ${escapeHtml(r.cliente)}/${escapeHtml(r.clienteLoja || '')}</span>` : ''}</div>
       </div>
-      <div class="text-[11px] text-slate-500 text-right">
-        <div>ID CRM <code>${escapeHtml(t.za3?.ZA3_IDCRM || '—')}</code></div>
-        <div>messageId <code>${escapeHtml((t.za3?.ZA3_MSGID || '—').slice(0, 48))}</code></div>
-        <div>lido às ${coreHora(t.lido_em)} · ${t.ms} ms ${core.carregandoTrilha ? '<span class="inline-block animate-spin">⟳</span>' : ''}</div>
+      <div class="core-cab-ids">
+        <span>ID CRM</span><code>${escapeHtml(t.za3?.ZA3_IDCRM || '—')}</code>
+        <span>messageId</span><code>${escapeHtml((t.za3?.ZA3_MSGID || '—').slice(0, 48))}</code>
+        <span>lido às</span><span class="text-slate-700">${coreHora(t.lido_em)} · ${t.ms} ms ${core.carregandoTrilha ? '<span class="inline-block animate-spin">⟳</span>' : ''}</span>
       </div>
     </div>
     ${core.erroTrilha ? `<div class="mb-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 px-3 py-1.5 text-xs"><b>Última leitura falhou:</b> ${escapeHtml(core.erroTrilha)}</div>` : ''}
@@ -18314,19 +18331,26 @@ function coreTrilhaHTML() {
 }
 
 function coreFluxoHTML(t) {
+  // Valor longo (UUID, data/hora) quebra em vez de virar "6f82ae8e-…": o
+  // messageId cheio fica no cabeçalho da proposta; aqui vai encurtado + title.
+  const valor = (k, v) => {
+    const s = String(v ?? '—');
+    const uuid = /^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(s);
+    return `<b class="${uuid ? 'core-mono' : ''}" title="${escapeAttr(s)}">${escapeHtml(uuid ? s.slice(0, 8) + '…' : s)}</b>`;
+  };
   return `<div class="core-fluxo">${t.estagios.map((e, i) => `
-    ${i ? `<div class="core-seta ${CORE_NIVEL[(t.estagios[i].nivel)]?.cls || ''}">›</div>` : ''}
     <button class="core-card ${CORE_NIVEL[e.nivel]?.cls || 'core-na'} ${core.estagio === e.id ? 'is-aberto' : ''}" data-core-est="${e.id}" title="Toque para ${core.estagio === e.id ? 'recolher' : 'expandir'}">
-      <div class="flex items-center gap-2">
-        <span class="text-lg">${CORE_ICONE[e.id] || '•'}</span>
-        <div class="min-w-0">
-          <div class="font-semibold text-slate-800 leading-tight">${escapeHtml(e.rotulo)}</div>
-          <div class="text-[10px] text-slate-500 truncate">${escapeHtml(e.sub)}</div>
-        </div>
+      <div class="core-card-topo">
+        <span class="core-passo">${i + 1}</span>
+        <span class="text-base leading-none">${CORE_ICONE[e.id] || '•'}</span>
         <span class="ml-auto">${coreBadge(e.nivel)}</span>
       </div>
-      ${e.kpis?.length ? `<div class="core-card-kpis">${e.kpis.map(([k, v]) => `<div><span>${escapeHtml(k)}</span><b>${escapeHtml(String(v))}</b></div>`).join('')}</div>` : ''}
-      ${e.resumo?.length ? `<div class="core-card-resumo">${e.resumo.slice(0, 2).map(s => `<div class="truncate">${escapeHtml(s)}</div>`).join('')}</div>` : ''}
+      <div>
+        <div class="core-card-titulo">${escapeHtml(e.rotulo)}</div>
+        <div class="core-card-sub" title="${escapeAttr(e.sub || '')}">${escapeHtml(e.sub || '')}</div>
+      </div>
+      ${e.kpis?.length ? `<div class="core-card-kpis">${e.kpis.map(([k, v]) => `<div><span>${escapeHtml(k)}</span>${valor(k, v)}</div>`).join('')}</div>` : ''}
+      ${e.resumo?.length ? `<div class="core-card-resumo">${e.resumo.slice(0, 2).map(x => `<div title="${escapeAttr(x)}">${escapeHtml(x)}</div>`).join('')}</div>` : ''}
       <div class="core-card-toque">${core.estagio === e.id ? '▲ recolher' : '▼ detalhes'}</div>
     </button>`).join('')}</div>`;
 }
