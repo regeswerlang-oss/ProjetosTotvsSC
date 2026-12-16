@@ -859,6 +859,7 @@
             <button data-tab="estrutura" class="tab-btn px-3 py-2 text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700">Estrutura</button>
             <button data-tab="compara"  class="tab-btn px-3 py-2 text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700">Compara</button>
             <button data-tab="auditoria" class="tab-btn px-3 py-2 text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700">Auditoria</button>
+            <button data-tab="contratos" class="tab-btn px-3 py-2 text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700" title="Contratos importados: JSON da importação × CN9/CNA/CNB/CNF da base">Contratos</button>
             <button data-tab="integracoes" class="tab-btn px-3 py-2 text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700">Integrações</button>
             <button data-tab="tributos" class="tab-btn px-3 py-2 text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700" title="Configurador de Tributos (FISA170) — Produção × Teste">Tributos</button>
             <button data-tab="prototipo" class="tab-btn px-3 py-2 text-sm border-b-2 border-transparent text-slate-500 hover:text-slate-700">Protótipo</button>
@@ -1237,6 +1238,29 @@
             <span class="text-xs text-slate-400">O alvo vem da aba Estrutura.</span>
           </div>
           <div id="aud-conteudo"></div>
+        </div>
+
+        <!-- Aba Contratos — auditoria dos contratos importados: JSONs da
+             importação (ESPERADO) × CN9/CNA/CNB/CNF da base (PROTHEUS).
+             Abrir lê o Supabase; a base só é lida no ⚡ Coletar. -->
+        <div id="tab-contratos" class="p-5 hidden">
+          <div class="mb-4 flex items-center gap-2 flex-wrap text-sm">
+            <span class="text-xs text-slate-500">Cliente</span>
+            <span id="ctr-cliente-nome" class="font-medium mr-2"></span>
+            <span class="text-xs text-slate-500">Base</span>
+            <button data-ctr-amb="producao" class="px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 ring-totvs-blue">Produção</button>
+            <button data-ctr-amb="teste" class="px-2 py-1 rounded-md bg-amber-100 text-amber-900 ring-totvs-blue">Teste</button>
+            <span class="mx-1 text-slate-300">|</span>
+            <label class="px-3 py-1.5 rounded-md border border-slate-300 hover:bg-slate-50 cursor-pointer" title="Selecione todos os .json da pasta da importação (um por contrato)">⬆ Carregar JSONs
+              <input id="ctr-json-file" type="file" accept=".json,application/json" multiple class="hidden"></label>
+            <button id="ctr-coletar-producao" class="px-3 py-1.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold hover:bg-emerald-200">⚡ Coletar Produção</button>
+            <button id="ctr-coletar-teste" class="px-3 py-1.5 rounded-md bg-amber-100 text-amber-900 font-semibold hover:bg-amber-200">⚡ Coletar Teste</button>
+            <button id="ctr-script" class="px-3 py-1.5 rounded-md border border-slate-300 hover:bg-slate-50" title="Para base sem REST: rode no console TCloud">🗄 Script SQL</button>
+            <label class="px-3 py-1.5 rounded-md border border-slate-300 hover:bg-slate-50 cursor-pointer" title="CSV do Script SQL, da base selecionada acima">⬆ Subir CSV
+              <input id="ctr-csv-file" type="file" accept=".csv,.txt,text/csv" multiple class="hidden"></label>
+            <button id="ctr-recarregar" class="px-3 py-1.5 rounded-md border border-slate-300 hover:bg-slate-50">↻</button>
+          </div>
+          <div id="ctr-conteudo"></div>
         </div>
 
         <!-- Aba Integrações — filas Quírons (RJP/RU7), Ahgora (RUM) e eSocial SST
@@ -2987,7 +3011,7 @@ document.addEventListener('click', e => {
 // ============================================================================
 //  TABS DO PROJETO (Resumo | Cronograma | Por Módulo | Por Etapa)
 // ============================================================================
-const TABS = ['resumo', 'crono', 'plano', 'virada', 'modulos', 'etapas', 'consumo', 'radar', 'pendencias', 'documentos', 'gaps', 'tarefas', 'cadastros', 'cobertura', 'empresas', 'estrutura', 'compara', 'auditoria', 'integracoes', 'tributos', 'prototipo', 'core', 'transicao'];
+const TABS = ['resumo', 'crono', 'plano', 'virada', 'modulos', 'etapas', 'consumo', 'radar', 'pendencias', 'documentos', 'gaps', 'tarefas', 'cadastros', 'cobertura', 'empresas', 'estrutura', 'compara', 'auditoria', 'contratos', 'integracoes', 'tributos', 'prototipo', 'core', 'transicao'];
 
 // Dentro de "Cadastros" moram quatro sub-abas sobre DOIS sub-painéis: a sub-aba
 // escolhe painel + ambiente. Duplicar o DOM só para trocar uma palavra na query
@@ -3052,6 +3076,7 @@ function setTab(nome) {
   if (nome === 'estrutura') initEstrutura();
   if (nome === 'compara') initCompara();
   if (nome === 'auditoria') initAuditoria();
+  if (nome === 'contratos') initContratos();
   if (nome === 'integracoes') initIntegracoes();
   if (nome === 'tributos') initTributos();
   if (nome === 'prototipo') initPrototipo();
@@ -14064,6 +14089,401 @@ async function enviaArquivosAuditoria(ev) {
 $('#aud-scripts').addEventListener('click', () => abreScriptsAuditoria());
 $('#aud-scripts-topo').addEventListener('click', () => abreScriptsAuditoria());
 $('#aud-file').addEventListener('change', enviaArquivosAuditoria);
+
+// ============================================================================
+//  ABA CONTRATOS — auditoria dos contratos importados (16/12/2026)
+// ----------------------------------------------------------------------------
+//  ESPERADO = JSONs da importação (um por contrato), resumidos AQUI no
+//  navegador e enviados em lotes (o pacote cru passa de 8 MB; a Vercel recusa
+//  corpo acima de 4,5 MB). PROTHEUS = CN9/CNA/CNB/CNF/SA1 lidos pela REST no
+//  ⚡ Coletar ou pelo CSV do 🗄 Script SQL. Abrir a aba só lê o Supabase.
+//  Spec: docs/specs/2026-12-16-aba-contratos-importados.md
+// ============================================================================
+const ctr = { customer: null, amb: 'producao', dados: null, carregando: false, ocupado: '',
+              f: { cod: '', txt: '', so: 'div' }, vista: 'planilhas', aberto: null, det: {}, limite: 200 };
+const CTR_TIPOS = { '001': 'Locação', '002': 'Suporte', '003': 'SaaS', '004': 'Licenciamento', '005': 'Serviço', '006': 'Venda' };
+const ctrV = n => (n === null || n === undefined || n === '') ? '—'
+  : Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ctrDif = (a, b) => (a === null || a === undefined || b === null || b === undefined) ? null : Math.round((b - a) * 100) / 100;
+
+function initContratos() {
+  const cli = state.selected?.cli;
+  $('#ctr-cliente-nome').textContent =
+    (state.selected?.projeto?.nome_cliente_projeto || '').trim() || cli || '—';
+  if (ctr.customer !== cli) { ctr.customer = cli; ctr.dados = null; ctr.aberto = null; ctr.det = {}; carregaContratos(); }
+  else renderContratos();
+}
+
+async function carregaContratos() {
+  const cli = ctr.customer;
+  if (!cli) { renderContratos(); return; }
+  ctr.carregando = true; renderContratos();
+  try { ctr.dados = await api(`/api/contratos/${encodeURIComponent(cli)}?ambiente=${ctr.amb}`); ctr.erro = null; }
+  catch (e) { ctr.dados = null; ctr.erro = e.message; }
+  finally { ctr.carregando = false; ctr.det = {}; renderContratos(); }
+}
+
+async function coletaContratos(amb) {
+  const cli = ctr.customer;
+  if (!cli) return;
+  const lab = (AMB[amb] || AMB.producao).label;
+  if (!confirm(`Ler os contratos na ${lab}?\n\nUma consulta de leitura (CN9, CNA, CNB, CNF e SA1) pela REST cadastrada em ⚙ Ambiente. Nada é gravado na base.`)) return;
+  ctr.ocupado = `Lendo a ${lab}…`; renderContratos();
+  try { ctr.amb = amb; ctr.dados = await api(`/api/contratos/${encodeURIComponent(cli)}/coletar?ambiente=${amb}`, { method: 'POST' }); ctr.erro = null; ctr.det = {}; }
+  catch (e) { ctr.erro = `${lab}: ${e.message}`; }
+  finally { ctr.ocupado = ''; renderContratos(); }
+}
+
+/** Um JSON de contrato → planilhas resumidas (o que o servidor precisa). */
+function ctrResume(nome, j) {
+  const out = [];
+  for (const c of (j?.contratos || [])) {
+    (c.planilhas || []).forEach((p, i) => {
+      const lg = p.cronograma_legado?.parcelas || [];
+      const reg = lg.filter(x => !/reajuste|implanta/i.test(x.descricao_evento_financeiro || ''));
+      const ult = reg.reduce((m, x) => (!m || (x.previsao_data || '') > (m.previsao_data || '')) ? x : m, null);
+      out.push({
+        arquivo: nome, contrato: c.numeroContrato, seq: i + 1, tipoVenda: c.tipoVenda,
+        clienteCtr: c.cliente?.codigo, lojaCtr: c.cliente?.loja,
+        cliente: p.cliente?.codigo, loja: p.cliente?.loja, tipoPlanilha: p.tipoPlanilha,
+        dataInicio: c.dataInicio, vigencia: c.vigencia, condicaoPagamento: c.condicaoPagamento?.codigo,
+        vendedor: c.consultorVendedor?.codigo || '', valorOriginal: p.valorOriginal,
+        itens: (p.itens || []).map(x => ({ produto: x.codigoProduto, valor: (x.quantidade || 0) * (x.valorUnitario || 0) })),
+        parcelas: (p.cronograma?.parcelas || []).map(x => ({ competencia: x.competencia, dataMedicao: x.dataMedicao,
+                                                              dataVencimento: x.dataVencimento, valor: x.valor })),
+        legado: { n: lg.length, soma: lg.reduce((s, x) => s + (x.valor || 0), 0),
+                  ultimo: ult && { descricao: ult.descricao_evento_financeiro, previsao: ult.previsao_data, valor: ult.valor } },
+      });
+    });
+  }
+  return out;
+}
+
+async function enviaJsonsContratos(ev) {
+  const files = [...(ev.target.files || [])].filter(f => /\.json$/i.test(f.name));
+  ev.target.value = '';
+  if (!files.length) { alert('Selecione os arquivos .json dos contratos (pode marcar todos de uma vez).'); return; }
+  const cli = ctr.customer;
+  if (!confirm(`Carregar ${files.length} arquivo(s) JSON como o ESPERADO da importação?\n\nAbre um lote novo; o lote anterior fica guardado mas deixa de ser o comparado.`)) return;
+  const pls = [], ruins = [];
+  ctr.ocupado = `Lendo ${files.length} JSON…`; renderContratos();
+  for (const f of files) {
+    try { pls.push(...ctrResume(f.name, JSON.parse(await f.text()))); }
+    catch (_) { ruins.push(f.name); }
+  }
+  let lote = null, env = 0;
+  try {
+    for (let i = 0; i < pls.length; i += 150) {
+      ctr.ocupado = `Enviando planilhas ${i + 1}–${Math.min(i + 150, pls.length)} de ${pls.length}…`; renderContratos();
+      const j = await api(`/api/contratos/${encodeURIComponent(cli)}/esperado`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lote, nome: `${files.length} JSON · ${new Date().toLocaleString('pt-BR')}`, planilhas: pls.slice(i, i + 150) }) });
+      lote = j.lote; env += j.gravadas;
+    }
+    alert(`Esperado carregado: ${env} planilhas de ${files.length} arquivo(s).`
+      + (ruins.length ? `\n\nNão li (JSON inválido): ${ruins.join(', ')}` : ''));
+  } catch (e) { alert(`Falhou no envio: ${e.message}`); }
+  finally { ctr.ocupado = ''; carregaContratos(); }
+}
+
+async function abreScriptContratos() {
+  const cli = ctr.customer;
+  let j;
+  try { j = await api(`/api/contratos/${encodeURIComponent(cli)}/script?ambiente=${ctr.amb}`); }
+  catch (e) { alert(e.message); return; }
+  const m = modal('🗄 Script SQL · contratos importados',
+    `<p class="text-xs text-slate-500">Base sem REST (ou leitura lenta): rode no console TCloud da <b>${escapeHtml(AMB[ctr.amb].label)}</b>, exporte o resultado em CSV com cabeçalho e suba em <b>⬆ Subir CSV</b>. Sufixo ${escapeHtml(j.sufixo)} · Oracle.</p>
+     <textarea id="ctr-sql" readonly class="w-full h-64 font-mono text-[11px] p-2 border border-slate-300 rounded-md">${escapeHtml(j.sql)}</textarea>`,
+    '📋 Copiar');
+  m.el.querySelector('.max-w-lg')?.classList.replace('max-w-lg', 'max-w-3xl');
+  m.aoConfirmar(async () => {
+    try { await navigator.clipboard.writeText(j.sql); m.ocupado(true, 'Copiado ✓'); }
+    catch (_) { m.campo('ctr-sql').select(); m.erro('Copie com Ctrl/Cmd+C.'); }
+  });
+}
+
+async function enviaCsvContratos(ev) {
+  const files = [...(ev.target.files || [])];
+  ev.target.value = '';
+  if (!files.length) return;
+  const lab = AMB[ctr.amb].label;
+  if (!confirm(`Gravar ${files.map(f => f.name).join(', ')} como leitura da ${lab}?\n\n(Troque a base no seletor da aba se o CSV for da outra.)`)) return;
+  const arquivos = await Promise.all(files.map(async f => ({ nome: f.name, texto: await f.text() })));
+  ctr.ocupado = 'Enviando CSV…'; renderContratos();
+  try {
+    ctr.dados = await api(`/api/contratos/${encodeURIComponent(ctr.customer)}/upload?ambiente=${ctr.amb}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ arquivos }) });
+    ctr.erro = null; ctr.det = {};
+  } catch (e) { ctr.erro = e.message; }
+  finally { ctr.ocupado = ''; renderContratos(); }
+}
+
+function ctrCods(l) { return [...(l.div_json || []), ...(l.div_base || [])]; }
+function ctrCodsReais(l) { return ctrCods(l).filter(c => c !== 'I1'); }
+
+function ctrFiltradas() {
+  const d = ctr.dados; if (!d) return [];
+  const t = ctr.f.txt.trim().toLowerCase();
+  return d.linhas.filter(l => {
+    if (ctr.f.so === 'div' && !ctrCodsReais(l).length) return false;
+    if (ctr.f.cod && !ctrCods(l).includes(ctr.f.cod)) return false;
+    if (t) {
+      const nome = (l.p?.nome || d.nomes?.[l.cliente] || '').toLowerCase();
+      if (!(`${l.contrato} ${l.cliente} ${nome} ${l.produtos || ''}`.toLowerCase().includes(t))) return false;
+    }
+    return true;
+  });
+}
+
+function ctrChip(c, n, cod) {
+  const base = c.startsWith('P') ? 'bg-rose-50 text-rose-800 border-rose-200'
+    : c === 'I1' ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-900 border-amber-200';
+  const on = ctr.f.cod === c ? ' ring-2 ring-totvs-blue' : '';
+  const tit = cod?.[c] ? `${cod[c].titulo} — ${cod[c].impacto} (ajuste: ${cod[c].ajuste})` : c;
+  return `<button data-ctr-cod="${c}" title="${escapeHtml(tit)}" class="px-2 py-0.5 rounded border text-xs ${base}${on}">${c}${n !== undefined ? ` <b>${n}</b>` : ''}</button>`;
+}
+
+function renderContratos() {
+  const box = $('#ctr-conteudo');
+  if (!box) return;
+  $$('[data-ctr-amb]').forEach(b => b.classList.toggle('ring-2', b.dataset.ctrAmb === ctr.amb));
+  if (ctr.carregando) { box.innerHTML = '<div class="py-10 text-center text-slate-400">Carregando…</div>'; return; }
+  const aviso = ctr.ocupado ? `<div class="mb-3 px-3 py-2 rounded-md bg-sky-50 text-sky-900 text-sm">⏳ ${escapeHtml(ctr.ocupado)}</div>` : '';
+  const erro = ctr.erro ? `<div class="mb-3 px-3 py-2 rounded-md bg-rose-50 text-rose-800 text-sm">⚠ ${escapeHtml(ctr.erro)}</div>` : '';
+  const d = ctr.dados;
+  if (!d) { box.innerHTML = aviso + erro; return; }
+  const cod = d.codigos || {};
+  const L = d.linhas || [];
+  const lote = d.lote, col = d.coleta;
+  const quando = x => x ? new Date(x).toLocaleString('pt-BR') : '';
+  const cab = `<div class="grid md:grid-cols-2 gap-3 mb-4 text-sm">
+      <div class="rounded-lg border border-slate-200 p-3"><div class="text-xs text-slate-500">ESPERADO · JSONs da importação</div>
+        ${lote ? `<div><b>${lote.contratos}</b> contratos · <b>${lote.planilhas}</b> planilhas</div><div class="text-xs text-slate-400">${escapeHtml(lote.nome || '')} · carregado ${quando(lote.carregado_em)} por ${escapeHtml(lote.carregado_por || '')}</div>`
+               : '<div class="text-slate-400">Nenhum lote — use ⬆ Carregar JSONs.</div>'}</div>
+      <div class="rounded-lg border border-slate-200 p-3"><div class="text-xs text-slate-500">PROTHEUS · ${escapeHtml(AMB[ctr.amb].label)}</div>
+        ${col ? `<div><b>${col.contratos}</b> contratos · <b>${col.planilhas}</b> planilhas · ${fmtNum(col.linhas)} linhas</div><div class="text-xs text-slate-400">${col.origem === 'upload' ? 'CSV do console' : 'REST'} · lido ${quando(col.lido_em)}${d.contratos_fora_do_json ? ` · ${d.contratos_fora_do_json} contrato(s) da base fora do JSON` : ''}</div>`
+              : '<div class="text-slate-400">Sem leitura desta base — ⚡ Coletar ou 🗄 Script SQL + ⬆ Subir CSV.</div>'}</div>
+    </div>`;
+  if (!L.length) { box.innerHTML = aviso + erro + cab; return; }
+
+  const soma = (arr, f) => arr.reduce((s, l) => s + (Number(f(l)) || 0), 0);
+  const nCtr = new Set(L.filter(l => l.seq).map(l => l.chave)).size;
+  const achados = col ? new Set(L.filter(l => l.p).map(l => l.chave)).size : null;
+  const comDivJ = L.filter(l => (l.div_json || []).some(c => c !== 'I1')).length;
+  const comDivB = L.filter(l => (l.div_base || []).length).length;
+  const sJ = soma(L, l => l.soma_parcelas), sP = soma(L, l => l.p?.soma_parcelas);
+  const kpi = (rot, v, sub = '', cls = '') => `<div class="rounded-lg border border-slate-200 p-3 ${cls}"><div class="text-[11px] uppercase tracking-wide text-slate-500">${rot}</div><div class="text-xl font-semibold tabular-nums">${v}</div><div class="text-xs text-slate-400">${sub}</div></div>`;
+  const kpis = `<div class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
+      ${kpi('Contratos no JSON', fmtNum(nCtr), `${L.filter(l => l.seq).length} planilhas`)}
+      ${kpi('Encontrados na base', col ? fmtNum(achados) : '—', col ? `${nCtr - achados} faltando` : 'sem leitura')}
+      ${kpi('Planilhas · erro no JSON', fmtNum(comDivJ), 'códigos A*', 'bg-amber-50/40')}
+      ${kpi('Planilhas · base ≠ JSON', col ? fmtNum(comDivB) : '—', 'códigos P*', 'bg-rose-50/40')}
+      ${kpi('Saldo a faturar · JSON', ctrV(sJ), 'Σ cronograma')}
+      ${kpi('Saldo a faturar · base', col ? ctrV(sP) : '—', col ? `dif. ${ctrV(sP - sJ)}` : 'Σ CNF')}
+    </div>`;
+
+  const cont = {};
+  L.forEach(l => ctrCods(l).forEach(c => { cont[c] = (cont[c] || 0) + 1; }));
+  const ordem = Object.keys(cod).filter(c => cont[c]);
+  const chips = `<div class="mb-3 flex flex-wrap items-center gap-1.5">
+      <span class="text-xs text-slate-500 mr-1">Divergências:</span>
+      ${ordem.map(c => ctrChip(c, cont[c], cod)).join('')}
+      ${ctr.f.cod ? '<button data-ctr-cod="" class="text-xs text-slate-500 underline ml-1">limpar</button>' : ''}
+    </div>`;
+  const legenda = ctr.f.cod && cod[ctr.f.cod] ? `<div class="mb-3 text-xs px-3 py-2 rounded-md bg-slate-50 border border-slate-200"><b>${ctr.f.cod}</b> · ${escapeHtml(cod[ctr.f.cod].titulo)} — ${escapeHtml(cod[ctr.f.cod].impacto)}. <span class="text-slate-500">Ajuste em: ${escapeHtml(cod[ctr.f.cod].ajuste)}</span></div>` : '';
+
+  const barra = `<div class="mb-3 flex flex-wrap items-center gap-2 text-sm">
+      <div class="inline-flex rounded-md border border-slate-300 overflow-hidden">
+        ${[['planilhas', 'Planilhas'], ['clientes', 'Por cliente'], ['codigos', 'Por divergência']].map(([k, r]) =>
+          `<button data-ctr-vista="${k}" class="px-3 py-1 ${ctr.vista === k ? 'bg-totvs-blue/20 font-semibold' : 'hover:bg-slate-50'}">${r}</button>`).join('')}
+      </div>
+      <select id="ctr-so" class="px-2 py-1 border border-slate-300 rounded-md text-sm">
+        <option value="div" ${ctr.f.so === 'div' ? 'selected' : ''}>Só com divergência</option>
+        <option value="todas" ${ctr.f.so === 'todas' ? 'selected' : ''}>Todas</option>
+      </select>
+      <input id="ctr-txt" value="${escapeHtml(ctr.f.txt)}" placeholder="contrato, cliente, produto…" class="px-2 py-1 border border-slate-300 rounded-md text-sm w-56">
+      <button id="ctr-csv" class="ml-auto px-3 py-1 rounded-md border border-slate-300 hover:bg-slate-50">⬇ CSV da vista</button>
+    </div>`;
+
+  const F = ctrFiltradas();
+  let corpo = '';
+  if (ctr.vista === 'clientes') corpo = ctrVistaClientes(F, d);
+  else if (ctr.vista === 'codigos') corpo = ctrVistaCodigos(L, cod, cont);
+  else corpo = ctrVistaPlanilhas(F, d, cod);
+  box.innerHTML = aviso + erro + cab + kpis + chips + legenda + barra + corpo;
+}
+
+function ctrVistaPlanilhas(F, d, cod) {
+  const col = !!d.coleta;
+  const th = 'px-2 py-1.5 text-left font-medium text-slate-500 whitespace-nowrap';
+  const rows = F.slice(0, ctr.limite).map(l => {
+    const id = `${l.chave}-${l.seq ?? 'x' + (l.p?.planilha || '')}`;
+    const nome = l.p?.nome || d.nomes?.[l.cliente] || '';
+    const dif = col && l.seq ? ctrDif(l.soma_parcelas, l.p?.soma_parcelas ?? 0) : null;
+    const aberto = ctr.aberto === id;
+    return `<tr data-ctr-linha="${id}" data-chave="${l.chave}" data-seq="${l.seq ?? ''}" class="border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${aberto ? 'bg-sky-50/50' : ''}">
+      <td class="px-2 py-1.5 whitespace-nowrap font-medium">${escapeHtml(l.contrato)}<span class="text-slate-400"> · ${l.seq ?? '—'}</span></td>
+      <td class="px-2 py-1.5 text-xs">${escapeHtml(CTR_TIPOS[l.tipo] || l.tipo || '')}</td>
+      <td class="px-2 py-1.5 text-xs"><div>${escapeHtml(l.cliente)}</div><div class="text-slate-400 truncate max-w-[220px]">${escapeHtml(nome)}</div></td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.valor_itens)}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${l.n_parcelas ?? '—'}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.soma_parcelas)}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.valor_mensal)}</td>
+      <td class="px-2 py-1.5 text-xs whitespace-nowrap">${escapeHtml(l.prim_comp || '')}${l.ult_comp ? ' → ' + escapeHtml(l.ult_comp) : ''}</td>
+      ${col ? `<td class="px-2 py-1.5 text-xs border-l border-slate-200">${l.p ? escapeHtml(l.p.planilha) + (l.p.situacao ? ` · sit ${escapeHtml(l.p.situacao)}` : '') : '<span class="text-rose-600">não achou</span>'}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.p?.soma_cnb)}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${l.p?.n_parcelas ?? '—'}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.p?.soma_parcelas)}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums ${dif ? 'text-rose-700 font-semibold' : 'text-slate-400'}">${dif === null ? '—' : ctrV(dif)}</td>` : ''}
+      <td class="px-2 py-1.5"><div class="flex flex-wrap gap-1">${ctrCods(l).map(c => ctrChip(c, undefined, cod)).join('')}</div></td>
+    </tr>${aberto ? `<tr><td colspan="${col ? 14 : 9}" class="px-3 py-3 bg-slate-50">${ctrDetalhe(l, id)}</td></tr>` : ''}`;
+  }).join('');
+  const mais = F.length > ctr.limite ? `<div class="py-2 text-center"><button id="ctr-mais" class="text-sm text-totvs-petroleo underline">mostrar mais (${F.length - ctr.limite} restantes)</button></div>` : '';
+  return `<div class="text-xs text-slate-500 mb-1">${F.length} planilha(s). Clique numa linha para ver as parcelas lado a lado.</div>
+    <div class="overflow-x-auto border border-slate-200 rounded-lg"><table class="w-full text-sm">
+    <thead class="bg-slate-50"><tr>
+      <th class="${th}">Contrato · plan.</th><th class="${th}">Tipo</th><th class="${th}">Cliente</th>
+      <th class="${th} text-right">JSON itens</th><th class="${th} text-right">Parc.</th><th class="${th} text-right">Σ cronograma</th>
+      <th class="${th} text-right">Mensal</th><th class="${th}">Competências</th>
+      ${col ? `<th class="${th} border-l border-slate-200">Base · plan.</th><th class="${th} text-right">CNB</th><th class="${th} text-right">Parc.</th><th class="${th} text-right">Σ CNF</th><th class="${th} text-right">Dif.</th>` : ''}
+      <th class="${th}">Códigos</th></tr></thead><tbody>${rows || `<tr><td colspan="14" class="px-3 py-6 text-center text-slate-400">Nada neste filtro.</td></tr>`}</tbody></table></div>${mais}`;
+}
+
+function ctrDetalhe(l, id) {
+  const det = ctr.det[id];
+  if (!det) return '<div class="text-slate-400 text-sm">Carregando parcelas…</div>';
+  if (det.erro) return `<div class="text-rose-700 text-sm">${escapeHtml(det.erro)}</div>`;
+  const a = {}, b = {};
+  (det.esperado || []).forEach(x => { (a[x.competencia] = a[x.competencia] || []).push(x); });
+  (det.protheus || []).forEach(x => { (b[x.competencia] = b[x.competencia] || []).push(x); });
+  const k = c => { const m = /^(\d{1,2})\/(\d{4})$/.exec(c || ''); return m ? +m[2] * 12 + +m[1] : 0; };
+  const comps = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort((x, y) => k(x) - k(y));
+  const s = arr => (arr || []).reduce((t, x) => t + (x.valor || 0), 0);
+  const fd = v => /^\d{8}$/.test(v || '') ? `${v.slice(6)}/${v.slice(4, 6)}/${v.slice(0, 4)}` : (v || '');
+  const linhas = comps.map(c => {
+    const va = a[c] ? s(a[c]) : null, vb = b[c] ? s(b[c]) : null;
+    const ruim = va === null || vb === null || Math.abs(va - vb) > 0.05 || (a[c]?.length > 1);
+    return `<tr class="${ruim && det.protheus?.length ? 'bg-rose-50' : ''}"><td class="px-2 py-0.5">${escapeHtml(c)}${a[c]?.length > 1 ? ' <span class="text-amber-700">×' + a[c].length + '</span>' : ''}</td>
+      <td class="px-2 py-0.5 text-xs text-slate-500">${fd(a[c]?.[0]?.dataMedicao)}</td><td class="px-2 py-0.5 text-right tabular-nums">${ctrV(va)}</td>
+      <td class="px-2 py-0.5 text-xs text-slate-500 border-l border-slate-200">${escapeHtml(b[c]?.[0]?.parcela || '')} ${fd(b[c]?.[0]?.dataMedicao)}</td><td class="px-2 py-0.5 text-right tabular-nums">${ctrV(vb)}</td>
+      <td class="px-2 py-0.5 text-right tabular-nums">${ctrV(b[c]?.[0]?.realizado)}</td></tr>`;
+  }).join('');
+  const resumo = `<div class="text-xs text-slate-600 mb-2">Legado pago: <b>${l.n_legado ?? 0}</b> parcelas, Σ ${ctrV(l.soma_legado)} · último faturado <b>${escapeHtml(l.ult_leg_ref || '—')}</b> ${ctrV(l.ult_leg_valor)} · convenção ${escapeHtml(l.convencao || '—')} · vigência ${escapeHtml(l.inicio || '')} + ${l.vigencia ?? '—'} meses · vendedor ${escapeHtml(l.vendedor || '—')}</div>`;
+  return resumo + (comps.length ? `<table class="text-sm"><thead><tr class="text-xs text-slate-500"><th class="px-2 text-left">Competência</th><th class="px-2 text-left">Medição (JSON)</th><th class="px-2 text-right">Valor JSON</th><th class="px-2 text-left border-l border-slate-200">Parcela · medição (base)</th><th class="px-2 text-right">Valor base</th><th class="px-2 text-right">Realizado</th></tr></thead><tbody>${linhas}</tbody></table>`
+    : '<div class="text-sm text-slate-500">Planilha sem cronograma nos dois lados.</div>');
+}
+
+async function abreDetalheContratos(tr) {
+  const id = tr.dataset.ctrLinha;
+  ctr.aberto = ctr.aberto === id ? null : id;
+  renderContratos();
+  if (!ctr.aberto || ctr.det[id] || !tr.dataset.seq) return;
+  try { ctr.det[id] = await api(`/api/contratos/${encodeURIComponent(ctr.customer)}/planilha?ambiente=${ctr.amb}&chave=${tr.dataset.chave}&seq=${tr.dataset.seq}`); }
+  catch (e) { ctr.det[id] = { erro: e.message }; }
+  renderContratos();
+}
+
+function ctrAgrupaClientes(F, d) {
+  const g = {};
+  F.forEach(l => {
+    const c = g[l.cliente] || (g[l.cliente] = { cliente: l.cliente, nome: '', ctr: new Set(), pl: 0, sj: 0, sp: 0, mj: 0, legado: 0, semcr: 0, div: {} });
+    c.nome = c.nome || l.p?.nome || d.nomes?.[l.cliente] || '';
+    c.ctr.add(l.chave); c.pl++;
+    c.sj += l.soma_parcelas || 0; c.sp += l.p?.soma_parcelas || 0; c.mj += l.valor_mensal || 0;
+    c.legado += l.ult_leg_valor || 0; if (!l.n_parcelas) c.semcr += l.valor_itens || 0;
+    ctrCodsReais(l).forEach(x => { c.div[x] = (c.div[x] || 0) + 1; });
+  });
+  return Object.values(g).sort((a, b) => b.sj - a.sj);
+}
+
+function ctrVistaClientes(F, d) {
+  const col = !!d.coleta;
+  const th = 'px-2 py-1.5 text-left font-medium text-slate-500 whitespace-nowrap';
+  const G = ctrAgrupaClientes(F, d);
+  const rows = G.map(c => `<tr class="border-t border-slate-100">
+      <td class="px-2 py-1.5 text-xs"><div class="font-medium">${escapeHtml(c.cliente)}</div><div class="text-slate-400">${escapeHtml(c.nome)}</div></td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${c.ctr.size}</td><td class="px-2 py-1.5 text-right tabular-nums">${c.pl}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.legado)}</td><td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.mj)}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.sj)}</td>
+      ${col ? `<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.sp)}</td><td class="px-2 py-1.5 text-right tabular-nums ${Math.abs(c.sp - c.sj) > 0.05 ? 'text-rose-700 font-semibold' : 'text-slate-400'}">${ctrV(c.sp - c.sj)}</td>` : ''}
+      <td class="px-2 py-1.5 text-right tabular-nums">${c.semcr ? ctrV(c.semcr) : '—'}</td>
+      <td class="px-2 py-1.5 text-xs">${Object.entries(c.div).sort().map(([k, v]) => `${k}(${v})`).join(' ')}</td></tr>`).join('');
+  return `<div class="text-xs text-slate-500 mb-1">${G.length} cliente(s) de faturamento no filtro atual.</div>
+    <div class="overflow-x-auto border border-slate-200 rounded-lg"><table class="w-full text-sm"><thead class="bg-slate-50"><tr>
+    <th class="${th}">Cliente/loja</th><th class="${th} text-right">Contratos</th><th class="${th} text-right">Planilhas</th>
+    <th class="${th} text-right">Último mensal legado</th><th class="${th} text-right">Mensal novo</th><th class="${th} text-right">Σ cronograma JSON</th>
+    ${col ? `<th class="${th} text-right">Σ CNF base</th><th class="${th} text-right">Dif.</th>` : ''}
+    <th class="${th} text-right">Sem cronograma</th><th class="${th}">Divergências</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function ctrVistaCodigos(L, cod, cont) {
+  const rows = Object.entries(cod).map(([k, v]) => {
+    const ctrs = new Set(L.filter(l => ctrCods(l).includes(k)).map(l => l.chave)).size;
+    return `<tr class="border-t border-slate-100 ${cont[k] ? '' : 'text-slate-400'}"><td class="px-2 py-1.5">${ctrChip(k, undefined, cod)}</td>
+      <td class="px-2 py-1.5">${escapeHtml(v.titulo)}</td><td class="px-2 py-1.5 text-xs">${escapeHtml(v.impacto)}</td>
+      <td class="px-2 py-1.5 text-xs">${escapeHtml(v.ajuste)}</td><td class="px-2 py-1.5 text-right tabular-nums">${cont[k] || 0}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${ctrs}</td></tr>`;
+  }).join('');
+  return `<div class="overflow-x-auto border border-slate-200 rounded-lg"><table class="w-full text-sm"><thead class="bg-slate-50"><tr class="text-xs text-slate-500">
+    <th class="px-2 py-1.5 text-left">Código</th><th class="px-2 py-1.5 text-left">O que é</th><th class="px-2 py-1.5 text-left">Impacto</th>
+    <th class="px-2 py-1.5 text-left">Ajuste em</th><th class="px-2 py-1.5 text-right">Planilhas</th><th class="px-2 py-1.5 text-right">Contratos</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+function exportaCsvContratos() {
+  const d = ctr.dados; if (!d) return;
+  const F = ctrFiltradas();
+  const esc = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const n = v => (v === null || v === undefined || v === '') ? '' : String(v).replace('.', ',');
+  let linhas;
+  if (ctr.vista === 'clientes') {
+    linhas = [['cliente', 'nome', 'contratos', 'planilhas', 'ultimo_mensal_legado', 'mensal_novo', 'soma_cronograma_json', 'soma_cnf_base', 'dif', 'sem_cronograma', 'divergencias'],
+      ...ctrAgrupaClientes(F, d).map(c => [c.cliente, c.nome, c.ctr.size, c.pl, n(c.legado.toFixed(2)), n(c.mj.toFixed(2)), n(c.sj.toFixed(2)),
+        d.coleta ? n(c.sp.toFixed(2)) : '', d.coleta ? n((c.sp - c.sj).toFixed(2)) : '', n(c.semcr.toFixed(2)),
+        Object.entries(c.div).map(([k, v]) => `${k}(${v})`).join(' ')])];
+  } else {
+    linhas = [['contrato', 'planilha_json', 'tipo', 'cliente', 'nome', 'valor_itens', 'n_parcelas', 'soma_cronograma', 'valor_mensal', 'prim_comp', 'ult_comp',
+      'ult_leg_ref', 'ult_leg_valor', 'convencao', 'planilha_base', 'situacao', 'soma_cnb', 'n_parcelas_base', 'soma_cnf', 'dif', 'div_json', 'div_base'],
+      ...F.map(l => [l.contrato, l.seq ?? '', CTR_TIPOS[l.tipo] || l.tipo || '', l.cliente, l.p?.nome || d.nomes?.[l.cliente] || '',
+        n(l.valor_itens), l.n_parcelas ?? '', n(l.soma_parcelas), n(l.valor_mensal), l.prim_comp || '', l.ult_comp || '',
+        l.ult_leg_ref || '', n(l.ult_leg_valor), l.convencao || '', l.p?.planilha || '', l.p?.situacao || '', n(l.p?.soma_cnb),
+        l.p?.n_parcelas ?? '', n(l.p?.soma_parcelas), d.coleta && l.seq ? n(ctrDif(l.soma_parcelas, l.p?.soma_parcelas ?? 0)) : '',
+        (l.div_json || []).join(' '), (l.div_base || []).join(' ')])];
+  }
+  const blob = new Blob(['﻿' + linhas.map(r => r.map(esc).join(';')).join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `contratos-${ctr.customer}-${ctr.amb}-${ctr.vista}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+$('#ctr-json-file').addEventListener('change', enviaJsonsContratos);
+$('#ctr-csv-file').addEventListener('change', enviaCsvContratos);
+$('#ctr-coletar-producao').addEventListener('click', () => coletaContratos('producao'));
+$('#ctr-coletar-teste').addEventListener('click', () => coletaContratos('teste'));
+$('#ctr-script').addEventListener('click', abreScriptContratos);
+$('#ctr-recarregar').addEventListener('click', carregaContratos);
+$$('[data-ctr-amb]').forEach(b => b.addEventListener('click', () => { ctr.amb = b.dataset.ctrAmb; ctr.aberto = null; carregaContratos(); }));
+$('#tab-contratos').addEventListener('click', ev => {
+  const c = ev.target.closest('[data-ctr-cod]');
+  if (c) { ev.stopPropagation(); ctr.f.cod = ctr.f.cod === c.dataset.ctrCod ? '' : c.dataset.ctrCod; if (ctr.f.cod) ctr.f.so = 'todas'; ctr.limite = 200; renderContratos(); return; }
+  const v = ev.target.closest('[data-ctr-vista]');
+  if (v) { ctr.vista = v.dataset.ctrVista; renderContratos(); return; }
+  if (ev.target.closest('#ctr-csv')) { exportaCsvContratos(); return; }
+  if (ev.target.closest('#ctr-mais')) { ctr.limite += 300; renderContratos(); return; }
+  const tr = ev.target.closest('[data-ctr-linha]');
+  if (tr) abreDetalheContratos(tr);
+});
+$('#tab-contratos').addEventListener('change', ev => {
+  if (ev.target.id === 'ctr-so') { ctr.f.so = ev.target.value; ctr.limite = 200; renderContratos(); }
+});
+$('#tab-contratos').addEventListener('input', ev => {
+  if (ev.target.id !== 'ctr-txt') return;
+  ctr.f.txt = ev.target.value; ctr.limite = 200;
+  clearTimeout(ctr._t);
+  ctr._t = setTimeout(() => { const pos = ev.target.selectionStart; renderContratos(); const i = $('#ctr-txt'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }, 250);
+});
 
 $('#btn-acessos').addEventListener('click', abreAcessos);
 
