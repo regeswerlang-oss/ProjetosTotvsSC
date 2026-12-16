@@ -14100,7 +14100,8 @@ $('#aud-file').addEventListener('change', enviaArquivosAuditoria);
 //  Spec: docs/specs/2026-12-16-aba-contratos-importados.md
 // ============================================================================
 const ctr = { customer: null, amb: 'producao', dados: null, carregando: false, ocupado: '',
-              f: { cod: '', txt: '', so: 'div' }, vista: 'planilhas', aberto: null, det: {}, limite: 200 };
+              f: { cod: '', txt: '', so: 'div' }, vista: 'planilhas', aberto: null, det: {}, limite: 200,
+              comp: { chave: '', dados: null, erro: null, carregando: false }, compAberta: null };
 const CTR_TIPOS = { '001': 'Locação', '002': 'Suporte', '003': 'SaaS', '004': 'Licenciamento', '005': 'Serviço', '006': 'Venda' };
 const ctrV = n => (n === null || n === undefined || n === '') ? '—'
   : Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -14225,7 +14226,7 @@ function ctrFiltradas() {
   const d = ctr.dados; if (!d) return [];
   const t = ctr.f.txt.trim().toLowerCase();
   return d.linhas.filter(l => {
-    if (ctr.f.so === 'div' && !ctrCodsReais(l).length) return false;
+    if (ctr.f.so === 'div' && ctr.vista !== 'competencia' && !ctrCodsReais(l).length) return false;
     if (ctr.f.cod && !ctrCods(l).includes(ctr.f.cod)) return false;
     if (t) {
       const nome = (l.p?.nome || d.nomes?.[l.cliente] || '').toLowerCase();
@@ -14294,7 +14295,7 @@ function renderContratos() {
 
   const barra = `<div class="mb-3 flex flex-wrap items-center gap-2 text-sm">
       <div class="inline-flex rounded-md border border-slate-300 overflow-hidden">
-        ${[['planilhas', 'Planilhas'], ['clientes', 'Por cliente'], ['codigos', 'Por divergência']].map(([k, r]) =>
+        ${[['planilhas', 'Planilhas'], ['clientes', 'Por cliente'], ['competencia', 'Por competência'], ['codigos', 'Por divergência']].map(([k, r]) =>
           `<button data-ctr-vista="${k}" class="px-3 py-1 ${ctr.vista === k ? 'bg-totvs-blue/20 font-semibold' : 'hover:bg-slate-50'}">${r}</button>`).join('')}
       </div>
       <select id="ctr-so" class="px-2 py-1 border border-slate-300 rounded-md text-sm">
@@ -14308,6 +14309,7 @@ function renderContratos() {
   const F = ctrFiltradas();
   let corpo = '';
   if (ctr.vista === 'clientes') corpo = ctrVistaClientes(F, d);
+  else if (ctr.vista === 'competencia') corpo = ctrVistaCompetencia(F, d);
   else if (ctr.vista === 'codigos') corpo = ctrVistaCodigos(L, cod, cont);
   else corpo = ctrVistaPlanilhas(F, d, cod);
   box.innerHTML = aviso + erro + cab + kpis + chips + legenda + barra + corpo;
@@ -14416,6 +14418,86 @@ function ctrVistaClientes(F, d) {
     <th class="${th} text-right">Sem cronograma</th><th class="${th}">Divergências</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+// ── Vista "Por competência": valor a faturar mês a mês, JSON × CNF ──────────
+// j = cronograma do JSON · b = CNF como está · a = CNF ajustada (sem parcelas
+// em dobro e, nas planilhas com competência deslocada, +1 mês).
+const ctrMesK = c => { const m = /^(\d{2})\/(\d{4})$/.exec(c || ''); return m ? (+m[2]) * 12 + (+m[1]) - 1 : 0; };
+function ctrCompChave(d) { return `${ctr.customer}|${ctr.amb}|${d?.lote?.id || ''}|${d?.coleta?.id || ''}`; }
+async function ctrCarregaComp() {
+  const d = ctr.dados; const k = ctrCompChave(d);
+  if (ctr.comp.carregando || ctr.comp.chave === k) return;
+  ctr.comp = { chave: k, dados: null, erro: null, carregando: true };
+  try { ctr.comp.dados = await api(`/api/contratos/${encodeURIComponent(ctr.customer)}/competencias?ambiente=${ctr.amb}`); }
+  catch (e) { ctr.comp.erro = e.message; }
+  finally { ctr.comp.carregando = false; if (ctr.vista === 'competencia') renderContratos(); }
+}
+function ctrAgrupaComp(F, d) {
+  const P = {}; (ctr.comp.dados?.planilhas || []).forEach(x => { P[`${x.chave}|${x.seq}`] = x; });
+  const M = {};
+  const add = (c, campo, v, l) => {
+    const m = M[c] || (M[c] = { comp: c, j: 0, b: 0, a: 0, nj: 0, cli: {} });
+    m[campo] += v; if (campo === 'j') m.nj++;
+    const k = l.cliente; const g = m.cli[k] || (m.cli[k] = { cliente: k, nome: l.p?.nome || d.nomes?.[k] || '', j: 0, b: 0, a: 0, ctr: new Set() });
+    g[campo] += v; g.ctr.add(l.contrato);
+  };
+  F.forEach(l => {
+    if (l.seq == null) return;
+    const x = P[`${l.chave}|${l.seq}`]; if (!x) return;
+    Object.entries(x.j || {}).forEach(([c, v]) => add(c, 'j', v, l));
+    Object.entries(x.b || {}).forEach(([c, v]) => add(c, 'b', v, l));
+    Object.entries(x.a || {}).forEach(([c, v]) => add(c, 'a', v, l));
+  });
+  return Object.values(M).sort((x, y) => ctrMesK(x.comp) - ctrMesK(y.comp));
+}
+function ctrVistaCompetencia(F, d) {
+  if (ctr.comp.chave !== ctrCompChave(d) && !ctr.comp.carregando) setTimeout(ctrCarregaComp, 0);
+  if (ctr.comp.carregando || ctr.comp.chave !== ctrCompChave(d)) return '<div class="py-10 text-center text-slate-400">Somando as parcelas por competência…</div>';
+  if (ctr.comp.erro) return `<div class="px-3 py-2 rounded-md bg-rose-50 text-rose-800 text-sm">⚠ ${escapeHtml(ctr.comp.erro)}</div>`;
+  const col = !!d.coleta;
+  const G = ctrAgrupaComp(F, d);
+  const hoje = new Date(); const atual = `${String(hoje.getMonth() + 1).padStart(2, '0')}/${hoje.getFullYear()}`; const kAt = ctrMesK(atual);
+  const tot = G.reduce((t, m) => { t.j += m.j; t.b += m.b; t.a += m.a; return t; }, { j: 0, b: 0, a: 0 });
+  const atras = G.filter(m => ctrMesK(m.comp) < kAt).reduce((t, m) => { t.j += m.j; t.a += m.a; return t; }, { j: 0, a: 0 });
+  const mAt = G.find(m => m.comp === atual) || { j: 0, b: 0, a: 0 };
+  const th = 'px-2 py-1.5 text-left font-medium text-slate-500 whitespace-nowrap';
+  const dif = (x, y) => `<td class="px-2 py-1.5 text-right tabular-nums ${Math.abs(x - y) > 0.05 ? 'text-rose-700 font-semibold' : 'text-slate-400'}">${ctrV(x - y)}</td>`;
+  const kpi = (t, v, s) => `<div class="rounded-lg border border-slate-200 p-3"><div class="text-xs text-slate-500">${t}</div><div class="text-lg font-semibold tabular-nums">${ctrV(v)}</div><div class="text-xs text-slate-400">${s}</div></div>`;
+  const rows = G.map(m => {
+    const k = ctrMesK(m.comp); const ab = ctr.compAberta === m.comp;
+    const cor = k === kAt ? 'bg-amber-50' : k < kAt ? 'text-slate-500' : '';
+    let sub = '';
+    if (ab) {
+      const C = Object.values(m.cli).sort((x, y) => y.j - x.j);
+      sub = `<tr><td colspan="${col ? 8 : 4}" class="px-4 py-2 bg-slate-50"><table class="w-full text-xs"><thead><tr class="text-slate-500">
+        <th class="px-2 py-1 text-left">Cliente/loja</th><th class="px-2 py-1 text-right">Contratos</th><th class="px-2 py-1 text-right">A faturar JSON</th>
+        ${col ? '<th class="px-2 py-1 text-right">CNF base</th><th class="px-2 py-1 text-right">CNF ajustada</th><th class="px-2 py-1 text-right">Dif. ajustada</th>' : ''}</tr></thead><tbody>
+        ${C.map(c => `<tr class="border-t border-slate-200"><td class="px-2 py-1">${escapeHtml(c.cliente)} <span class="text-slate-400">${escapeHtml(c.nome)}</span></td>
+          <td class="px-2 py-1 text-right">${c.ctr.size}</td><td class="px-2 py-1 text-right tabular-nums">${ctrV(c.j)}</td>
+          ${col ? `<td class="px-2 py-1 text-right tabular-nums">${ctrV(c.b)}</td><td class="px-2 py-1 text-right tabular-nums">${ctrV(c.a)}</td>${dif(c.a, c.j)}` : ''}</tr>`).join('')}
+        </tbody></table></td></tr>`;
+    }
+    return `<tr data-ctr-comp="${m.comp}" class="border-t border-slate-100 cursor-pointer hover:bg-slate-50 ${cor}">
+      <td class="px-2 py-1.5 font-medium">${ab ? '▾' : '▸'} ${m.comp}${k === kAt ? ' <span class="text-xs text-amber-700">atual</span>' : ''}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums">${m.nj}</td><td class="px-2 py-1.5 text-right tabular-nums font-semibold">${ctrV(m.j)}</td>
+      ${col ? `<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(m.b)}</td>${dif(m.b, m.j)}<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(m.a)}</td>${dif(m.a, m.j)}` : ''}
+      <td class="px-2 py-1.5 text-right tabular-nums text-xs text-slate-400">${Object.keys(m.cli).length}</td></tr>${sub}`;
+  }).join('');
+  return `<div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+      ${kpi(`A faturar ${atual} · JSON`, mAt.j, col ? `CNF ajustada ${ctrV(mAt.a)} · como está ${ctrV(mAt.b)}` : 'sem coleta da base')}
+      ${kpi(`Competências anteriores a ${atual} · JSON`, atras.j, col ? `CNF ajustada ${ctrV(atras.a)} (medições atrasadas)` : '')}
+      ${kpi('Total do cronograma · JSON', tot.j, `${G.length} competência(s)`)}
+      ${kpi('Total CNF · base', tot.b, col ? `ajustada ${ctrV(tot.a)} · dif. ${ctrV(tot.a - tot.j)}` : 'sem coleta da base')}
+    </div>
+    <div class="text-xs text-slate-500 mb-1">Soma das parcelas de todas as planilhas do filtro de texto e de código (ignora "Só com divergência"). <b>CNF ajustada</b> = sem parcelas em dobro (P11) e, nas planilhas com competência deslocada (P12), um mês à frente. Clique na competência para ver por cliente.</div>
+    <div class="overflow-x-auto border border-slate-200 rounded-lg"><table class="w-full text-sm"><thead class="bg-slate-50"><tr>
+    <th class="${th}">Competência</th><th class="${th} text-right">Parcelas JSON</th><th class="${th} text-right">A faturar JSON</th>
+    ${col ? `<th class="${th} text-right">CNF como está</th><th class="${th} text-right">Dif.</th><th class="${th} text-right">CNF ajustada</th><th class="${th} text-right">Dif. ajustada</th>` : ''}
+    <th class="${th} text-right">Clientes</th></tr></thead><tbody>${rows}
+    <tr class="border-t-2 border-slate-300 font-semibold"><td class="px-2 py-1.5">Total</td><td></td><td class="px-2 py-1.5 text-right tabular-nums">${ctrV(tot.j)}</td>
+    ${col ? `<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(tot.b)}</td>${dif(tot.b, tot.j)}<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(tot.a)}</td>${dif(tot.a, tot.j)}` : ''}<td></td></tr>
+    </tbody></table></div>`;
+}
+
 function ctrVistaCodigos(L, cod, cont) {
   const rows = Object.entries(cod).map(([k, v]) => {
     const ctrs = new Set(L.filter(l => ctrCods(l).includes(k)).map(l => l.chave)).size;
@@ -14436,7 +14518,11 @@ function exportaCsvContratos() {
   const esc = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const n = v => (v === null || v === undefined || v === '') ? '' : String(v).replace('.', ',');
   let linhas;
-  if (ctr.vista === 'clientes') {
+  if (ctr.vista === 'competencia') {
+    linhas = [['competencia', 'cliente', 'nome', 'contratos', 'a_faturar_json', 'cnf_base', 'cnf_ajustada', 'dif_ajustada']];
+    ctrAgrupaComp(F, d).forEach(m => Object.values(m.cli).sort((x, y) => y.j - x.j).forEach(c =>
+      linhas.push([m.comp, c.cliente, c.nome, c.ctr.size, n(c.j.toFixed(2)), n(c.b.toFixed(2)), n(c.a.toFixed(2)), n((c.a - c.j).toFixed(2))])));
+  } else if (ctr.vista === 'clientes') {
     linhas = [['cliente', 'nome', 'contratos', 'planilhas', 'ultimo_mensal_legado', 'mensal_novo', 'soma_cronograma_json', 'soma_cnf_base', 'dif', 'sem_cronograma', 'divergencias'],
       ...ctrAgrupaClientes(F, d).map(c => [c.cliente, c.nome, c.ctr.size, c.pl, n(c.legado.toFixed(2)), n(c.mj.toFixed(2)), n(c.sj.toFixed(2)),
         d.coleta ? n(c.sp.toFixed(2)) : '', d.coleta ? n((c.sp - c.sj).toFixed(2)) : '', n(c.semcr.toFixed(2)),
@@ -14471,6 +14557,8 @@ $('#tab-contratos').addEventListener('click', ev => {
   const v = ev.target.closest('[data-ctr-vista]');
   if (v) { ctr.vista = v.dataset.ctrVista; renderContratos(); return; }
   if (ev.target.closest('#ctr-csv')) { exportaCsvContratos(); return; }
+  const cp = ev.target.closest('[data-ctr-comp]');
+  if (cp) { ctr.compAberta = ctr.compAberta === cp.dataset.ctrComp ? null : cp.dataset.ctrComp; renderContratos(); return; }
   if (ev.target.closest('#ctr-mais')) { ctr.limite += 300; renderContratos(); return; }
   const tr = ev.target.closest('[data-ctr-linha]');
   if (tr) abreDetalheContratos(tr);

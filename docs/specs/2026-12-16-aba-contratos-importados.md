@@ -56,3 +56,20 @@ mostra (distância entre o último "Ref." pago no legado e a 1ª competência).
 
 Medição e pedido de venda (CND/SC5/SC6) da competência corrente para conferir
 o valor que vai faturar, quando a validação passar para a homologação.
+
+## Vista "Por competência" (16/12/2026)
+
+Valor a faturar mês a mês, JSON × base. `GET /api/contratos/<customer>/competencias?ambiente=`
+devolve, por planilha casada, três mapas `{MM/AAAA: valor}`:
+
+- `j`: cronograma novo do JSON;
+- `b`: CNF como está na base (CNF_COMPET × CNF_VLPREV);
+- `a`: CNF ajustada, sem parcelas repetidas (mesma parcela + competência + valor) e,
+  quando a planilha inteira bate com o JSON deslocando um mês, com a competência +1.
+
+A tela soma pelo filtro de texto/código (ignora "Só com divergência"), destaca a
+competência atual, mostra o total das competências anteriores (medições atrasadas)
+e abre o detalhe por cliente ao clicar no mês. O CSV da vista sai por competência × cliente.
+
+Novos códigos: **P11** parcelas em dobro na CNF; **P12** competência da CNF um mês antes da do JSON.
+O SELECT passa a trazer `CNF_NUMERO AS CRONOGRAMA` para identificar o cronograma repetido.
