@@ -14101,7 +14101,7 @@ $('#aud-file').addEventListener('change', enviaArquivosAuditoria);
 // ============================================================================
 const ctr = { customer: null, amb: 'producao', dados: null, carregando: false, ocupado: '',
               f: { cod: '', txt: '', so: 'div' }, vista: 'planilhas', aberto: null, det: {}, limite: 200,
-              comp: { chave: '', dados: null, erro: null, carregando: false }, compAberta: null };
+              comp: { chave: '', dados: null, erro: null, carregando: false }, compAberta: null, mes: '' };
 const CTR_TIPOS = { '001': 'Locação', '002': 'Suporte', '003': 'SaaS', '004': 'Licenciamento', '005': 'Serviço', '006': 'Venda' };
 const ctrV = n => (n === null || n === undefined || n === '') ? '—'
   : Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -14449,12 +14449,62 @@ function ctrAgrupaComp(F, d) {
   });
   return Object.values(M).sort((x, y) => ctrMesK(x.comp) - ctrMesK(y.comp));
 }
+function ctrPlanilhasDoMes(F, d, mes) {
+  const P = {}; (ctr.comp.dados?.planilhas || []).forEach(x => { P[`${x.chave}|${x.seq}`] = x; });
+  const R = [];
+  F.forEach(l => {
+    if (l.seq == null) return;
+    const x = P[`${l.chave}|${l.seq}`]; if (!x) return;
+    const j = x.j?.[mes] || 0, b = x.b?.[mes] || 0, a = x.a?.[mes] || 0;
+    if (!j && !b && !a) return;
+    R.push({ l, j, b, a, nome: l.p?.nome || d.nomes?.[l.cliente] || '' });
+  });
+  return R.sort((x, y) => (x.l.cliente + x.l.contrato).localeCompare(y.l.cliente + y.l.contrato) || x.l.seq - y.l.seq);
+}
+function ctrVistaMes(F, d, mes, todos) {
+  const col = !!d.coleta;
+  const R = ctrPlanilhasDoMes(F, d, mes);
+  const t = R.reduce((s, r) => { s.j += r.j; s.b += r.b; s.a += r.a; return s; }, { j: 0, b: 0, a: 0 });
+  const cli = new Set(R.map(r => r.l.cliente)), cts = new Set(R.map(r => r.l.chave));
+  const th = 'px-2 py-1.5 text-left font-medium text-slate-500 whitespace-nowrap';
+  const dif = (x, y) => `<td class="px-2 py-1.5 text-right tabular-nums ${Math.abs(x - y) > 0.05 ? 'text-rose-700 font-semibold' : 'text-slate-400'}">${ctrV(x - y)}</td>`;
+  const kpi = (tt, v, sub) => `<div class="rounded-lg border border-slate-200 p-3"><div class="text-xs text-slate-500">${tt}</div><div class="text-lg font-semibold tabular-nums">${ctrV(v)}</div><div class="text-xs text-slate-400">${sub}</div></div>`;
+  const rows = R.map(r => `<tr class="border-t border-slate-100">
+      <td class="px-2 py-1.5 text-xs"><div class="font-medium">${escapeHtml(r.l.cliente)}</div><div class="text-slate-400">${escapeHtml(r.nome)}</div></td>
+      <td class="px-2 py-1.5">${escapeHtml(r.l.contrato)}</td><td class="px-2 py-1.5 text-right">${r.l.seq}${r.l.p?.planilha ? ` <span class="text-slate-400">/ ${escapeHtml(r.l.p.planilha)}</span>` : ''}</td>
+      <td class="px-2 py-1.5 text-xs">${escapeHtml(CTR_TIPOS[r.l.tipo] || r.l.tipo || '')}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums font-semibold">${ctrV(r.j)}</td>
+      ${col ? `<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(r.b)}</td><td class="px-2 py-1.5 text-right tabular-nums">${ctrV(r.a)}</td>${dif(r.a, r.j)}` : ''}
+      <td class="px-2 py-1.5 text-xs">${(r.l.div_base || []).filter(c => ['P11', 'P12', 'P08'].includes(c)).join(' ')}</td></tr>`).join('');
+  return `<div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+      ${kpi(`A faturar ${mes} · JSON`, t.j, `${R.length} planilha(s) · ${cts.size} contrato(s) · ${cli.size} cliente(s)`)}
+      ${col ? kpi(`CNF ajustada · ${mes}`, t.a, `dif. ${ctrV(t.a - t.j)}`) : ''}
+      ${col ? kpi(`CNF como está · ${mes}`, t.b, `dif. ${ctrV(t.b - t.j)}`) : ''}
+    </div>
+    <div class="overflow-x-auto border border-slate-200 rounded-lg"><table class="w-full text-sm"><thead class="bg-slate-50"><tr>
+    <th class="${th}">Cliente/loja</th><th class="${th}">Contrato</th><th class="${th} text-right">Planilha JSON / base</th><th class="${th}">Tipo</th>
+    <th class="${th} text-right">A faturar JSON</th>
+    ${col ? `<th class="${th} text-right">CNF como está</th><th class="${th} text-right">CNF ajustada</th><th class="${th} text-right">Dif. ajustada</th>` : ''}
+    <th class="${th}">Cronograma</th></tr></thead><tbody>${rows}
+    <tr class="border-t-2 border-slate-300 font-semibold"><td class="px-2 py-1.5" colspan="4">Total ${mes}</td><td class="px-2 py-1.5 text-right tabular-nums">${ctrV(t.j)}</td>
+    ${col ? `<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(t.b)}</td><td class="px-2 py-1.5 text-right tabular-nums">${ctrV(t.a)}</td>${dif(t.a, t.j)}` : ''}<td></td></tr>
+    </tbody></table></div>`;
+}
+
 function ctrVistaCompetencia(F, d) {
   if (ctr.comp.chave !== ctrCompChave(d) && !ctr.comp.carregando) setTimeout(ctrCarregaComp, 0);
   if (ctr.comp.carregando || ctr.comp.chave !== ctrCompChave(d)) return '<div class="py-10 text-center text-slate-400">Somando as parcelas por competência…</div>';
   if (ctr.comp.erro) return `<div class="px-3 py-2 rounded-md bg-rose-50 text-rose-800 text-sm">⚠ ${escapeHtml(ctr.comp.erro)}</div>`;
   const col = !!d.coleta;
-  const G = ctrAgrupaComp(F, d);
+  const todos = ctrAgrupaComp(F, d);
+  const seletor = `<div class="mb-3 flex items-center gap-2 text-sm"><label class="text-slate-500">Mês a faturar</label>
+    <select id="ctr-mes" class="px-2 py-1 border border-slate-300 rounded-md text-sm">
+      <option value="">Todos os meses (resumo)</option>
+      ${[...todos].reverse().map(m => `<option value="${m.comp}" ${ctr.mes === m.comp ? 'selected' : ''}>${m.comp} · ${ctrV(m.j)}</option>`).join('')}
+    </select>
+    ${ctr.mes ? '<button data-ctr-mes="" class="text-xs text-slate-500 underline">voltar ao resumo</button>' : ''}</div>`;
+  if (ctr.mes) return seletor + ctrVistaMes(F, d, ctr.mes, todos);
+  const G = todos;
   const hoje = new Date(); const atual = `${String(hoje.getMonth() + 1).padStart(2, '0')}/${hoje.getFullYear()}`; const kAt = ctrMesK(atual);
   const tot = G.reduce((t, m) => { t.j += m.j; t.b += m.b; t.a += m.a; return t; }, { j: 0, b: 0, a: 0 });
   const atras = G.filter(m => ctrMesK(m.comp) < kAt).reduce((t, m) => { t.j += m.j; t.a += m.a; return t; }, { j: 0, a: 0 });
@@ -14477,18 +14527,18 @@ function ctrVistaCompetencia(F, d) {
         </tbody></table></td></tr>`;
     }
     return `<tr data-ctr-comp="${m.comp}" class="border-t border-slate-100 cursor-pointer hover:bg-slate-50 ${cor}">
-      <td class="px-2 py-1.5 font-medium">${ab ? '▾' : '▸'} ${m.comp}${k === kAt ? ' <span class="text-xs text-amber-700">atual</span>' : ''}</td>
+      <td class="px-2 py-1.5 font-medium">${ab ? '▾' : '▸'} ${m.comp}${k === kAt ? ' <span class="text-xs text-amber-700">atual</span>' : ''} <button data-ctr-mes="${m.comp}" class="ml-1 text-xs text-totvs-petroleo underline">contratos</button></td>
       <td class="px-2 py-1.5 text-right tabular-nums">${m.nj}</td><td class="px-2 py-1.5 text-right tabular-nums font-semibold">${ctrV(m.j)}</td>
       ${col ? `<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(m.b)}</td>${dif(m.b, m.j)}<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(m.a)}</td>${dif(m.a, m.j)}` : ''}
       <td class="px-2 py-1.5 text-right tabular-nums text-xs text-slate-400">${Object.keys(m.cli).length}</td></tr>${sub}`;
   }).join('');
-  return `<div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+  return seletor + `<div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
       ${kpi(`A faturar ${atual} · JSON`, mAt.j, col ? `CNF ajustada ${ctrV(mAt.a)} · como está ${ctrV(mAt.b)}` : 'sem coleta da base')}
       ${kpi(`Competências anteriores a ${atual} · JSON`, atras.j, col ? `CNF ajustada ${ctrV(atras.a)} (medições atrasadas)` : '')}
       ${kpi('Total do cronograma · JSON', tot.j, `${G.length} competência(s)`)}
       ${kpi('Total CNF · base', tot.b, col ? `ajustada ${ctrV(tot.a)} · dif. ${ctrV(tot.a - tot.j)}` : 'sem coleta da base')}
     </div>
-    <div class="text-xs text-slate-500 mb-1">Soma das parcelas de todas as planilhas do filtro de texto e de código (ignora "Só com divergência"). <b>CNF ajustada</b> = sem parcelas em dobro (P11) e, nas planilhas com competência deslocada (P12), um mês à frente. Clique na competência para ver por cliente.</div>
+    <div class="text-xs text-slate-500 mb-1">Soma das parcelas de todas as planilhas do filtro de texto e de código (ignora "Só com divergência"). <b>CNF ajustada</b> = sem parcelas em dobro (P11) e, nas planilhas com competência deslocada (P12), um mês à frente. Clique na competência para ver por cliente, ou escolha o mês acima para ver contrato a contrato.</div>
     <div class="overflow-x-auto border border-slate-200 rounded-lg"><table class="w-full text-sm"><thead class="bg-slate-50"><tr>
     <th class="${th}">Competência</th><th class="${th} text-right">Parcelas JSON</th><th class="${th} text-right">A faturar JSON</th>
     ${col ? `<th class="${th} text-right">CNF como está</th><th class="${th} text-right">Dif.</th><th class="${th} text-right">CNF ajustada</th><th class="${th} text-right">Dif. ajustada</th>` : ''}
@@ -14518,7 +14568,11 @@ function exportaCsvContratos() {
   const esc = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const n = v => (v === null || v === undefined || v === '') ? '' : String(v).replace('.', ',');
   let linhas;
-  if (ctr.vista === 'competencia') {
+  if (ctr.vista === 'competencia' && ctr.mes) {
+    linhas = [['competencia', 'cliente', 'nome', 'contrato', 'planilha_json', 'planilha_base', 'tipo', 'a_faturar_json', 'cnf_base', 'cnf_ajustada', 'dif_ajustada', 'codigos']];
+    ctrPlanilhasDoMes(F, d, ctr.mes).forEach(r => linhas.push([ctr.mes, r.l.cliente, r.nome, r.l.contrato, r.l.seq, r.l.p?.planilha || '', CTR_TIPOS[r.l.tipo] || r.l.tipo || '',
+      n(r.j.toFixed(2)), n(r.b.toFixed(2)), n(r.a.toFixed(2)), n((r.a - r.j).toFixed(2)), (r.l.div_base || []).join(' ')]));
+  } else if (ctr.vista === 'competencia') {
     linhas = [['competencia', 'cliente', 'nome', 'contratos', 'a_faturar_json', 'cnf_base', 'cnf_ajustada', 'dif_ajustada']];
     ctrAgrupaComp(F, d).forEach(m => Object.values(m.cli).sort((x, y) => y.j - x.j).forEach(c =>
       linhas.push([m.comp, c.cliente, c.nome, c.ctr.size, n(c.j.toFixed(2)), n(c.b.toFixed(2)), n(c.a.toFixed(2)), n((c.a - c.j).toFixed(2))])));
@@ -14539,7 +14593,7 @@ function exportaCsvContratos() {
   const blob = new Blob(['﻿' + linhas.map(r => r.map(esc).join(';')).join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `contratos-${ctr.customer}-${ctr.amb}-${ctr.vista}.csv`;
+  a.download = `contratos-${ctr.customer}-${ctr.amb}-${ctr.vista}${ctr.vista === 'competencia' && ctr.mes ? '-' + ctr.mes.replace('/', '-') : ''}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -14557,6 +14611,8 @@ $('#tab-contratos').addEventListener('click', ev => {
   const v = ev.target.closest('[data-ctr-vista]');
   if (v) { ctr.vista = v.dataset.ctrVista; renderContratos(); return; }
   if (ev.target.closest('#ctr-csv')) { exportaCsvContratos(); return; }
+  const bm = ev.target.closest('[data-ctr-mes]');
+  if (bm) { ctr.mes = bm.dataset.ctrMes; renderContratos(); return; }
   const cp = ev.target.closest('[data-ctr-comp]');
   if (cp) { ctr.compAberta = ctr.compAberta === cp.dataset.ctrComp ? null : cp.dataset.ctrComp; renderContratos(); return; }
   if (ev.target.closest('#ctr-mais')) { ctr.limite += 300; renderContratos(); return; }
@@ -14564,6 +14620,7 @@ $('#tab-contratos').addEventListener('click', ev => {
   if (tr) abreDetalheContratos(tr);
 });
 $('#tab-contratos').addEventListener('change', ev => {
+  if (ev.target.id === 'ctr-mes') { ctr.mes = ev.target.value; renderContratos(); return; }
   if (ev.target.id === 'ctr-so') { ctr.f.so = ev.target.value; ctr.limite = 200; renderContratos(); }
 });
 $('#tab-contratos').addEventListener('input', ev => {
