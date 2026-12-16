@@ -359,6 +359,9 @@ ABAS = [
     # protótipo integrado da Dígitro. Liberável ao cliente; a LEITURA na base
     # continua só com a equipe TOTVS (require_interno), como toda coleta.
     {"id": "core",      "label": "Protótipo Core",       "cliente": True},
+    # Contratos (16/12/2026): auditoria dos contratos importados — JSONs da
+    # importação × CN9/CNA/CNB/CNF da base. Sensível: traz valor de contrato.
+    {"id": "contratos", "label": "Contratos importados", "cliente": True, "sensivel": True},
 ]
 ABAS_IDS = [a["id"] for a in ABAS]
 # 23/10/2026: TODAS as abas passaram a ser liberáveis para o perfil cliente
@@ -8572,6 +8575,717 @@ def api_auditoria_upload(customer):
                    "estranhas": estranhas, "completou": bool(substitui),
                    "falta_contagem": not cont}
     return _json(j)
+
+
+# ============================================================================
+#  ABA CONTRATOS — auditoria dos contratos importados (16/12/2026)
+# ----------------------------------------------------------------------------
+#  Spec: docs/specs/2026-12-16-aba-contratos-importados.md
+#  SQL:  docs/sql/2026-12-16-contratos-importados.sql
+#
+#  A pergunta é "o que o cliente mandou importar é o que a base gravou — e o
+#  que ele mandou faz sentido?". Dois lados:
+#    ESPERADO  JSONs da importação (um por contrato). O NAVEGADOR resume cada
+#              planilha (o pacote cru passa de 8 MB e a Vercel recusa corpo
+#              acima de 4,5 MB) e manda em lotes; aqui se calculam as
+#              divergências A* — as que o JSON já traz sozinho.
+#    PROTHEUS  CN9 (revisão atual) + CNA + CNB somada + CNF + SA1, lidos pela
+#              REST (tscmonit/query) ou pelo CSV do mesmo SELECT no TCloud.
+#              Divergências P* — o que a base gravou diferente do JSON.
+#  A comparação acontece na LEITURA; não há resultado gravado para envelhecer.
+# ============================================================================
+CTR_TOL = 0.05          # centavos de arredondamento não são divergência
+CTR_MAX_PLANILHAS_POR_ENVIO = 400
+
+CTR_CODIGOS = {
+    # A* — o próprio JSON (importação do cliente)
+    "A1": ("Planilha sem cronograma com valor já pago no legado",
+           "Saldo fica aberto no Protheus e pode ser medido e faturado de novo", "Importação"),
+    "A2": ("Planilha com valor, sem cronograma e sem legado",
+           "Valor a faturar sem previsão de medição", "Importação"),
+    "A3": ("Valor original ≠ legado pago + cronograma novo",
+           "Parcelas faltando ou valor original errado", "Importação"),
+    "A4": ("Competência repetida no cronograma",
+           "Duas medições no mesmo mês", "Importação"),
+    "A5": ("Cronograma fora de ordem cronológica",
+           "Sequência de parcelas não acompanha as datas", "Importação"),
+    "A6": ("Cronograma começa em período já pago no legado",
+           "Risco de faturar de novo o que já foi pago", "Importação"),
+    "A7": ("Lacuna entre o último pagamento do legado e o cronograma",
+           "Meses sem faturamento (o legado só traz parcelas pagas)", "Cliente confirmar"),
+    "A8": ("Cronograma termina depois da vigência",
+           "Parcelas além do prazo contratual", "Importação"),
+    "A9": ("Cronograma termina antes da vigência",
+           "Meses sem parcela até o fim do contrato", "Importação"),
+    "A10": ("Valor mensal novo difere mais de 15% do último faturado",
+            "Reajuste ou aditivo a confirmar", "Cliente confirmar"),
+    "A11": ("Parcelas com medição prevista há mais de 30 dias",
+            "Competências passadas entrando para medir", "Importação"),
+    "A12": ("Contrato sem vendedor", "Comissão não calculada", "Importação"),
+    "I1": ("Cliente da planilha ≠ cliente do contrato",
+           "Informativo: faturamento para outro CNPJ/loja", "Conferir"),
+    # P* — o que a base gravou × o JSON
+    "P01": ("Contrato não encontrado no Protheus", "Importação não gravou o contrato", "Importação"),
+    "P02": ("Planilha não encontrada no Protheus", "Planilha do JSON não gravada", "Importação"),
+    "P03": ("Planilha a mais no Protheus", "Existe na base e não no JSON", "Conferir"),
+    "P04": ("Cliente/loja da planilha diferente do JSON", "Faturamento para outro cliente", "Importação"),
+    "P05": ("Valor dos itens (CNB) ≠ JSON", "Saldo do contrato errado", "Importação"),
+    "P06": ("Quantidade de parcelas (CNF) ≠ JSON", "Cronograma incompleto ou com sobra", "Importação"),
+    "P07": ("Soma do cronograma (CNF) ≠ JSON", "Valor a faturar diferente", "Importação"),
+    "P08": ("Parcelas com competência ou valor diferente", "Medição sai com valor/mês errado", "Importação"),
+    "P09": ("Contrato não vigente (CN9_SITUAC ≠ 05)", "Não mede nem gera pedido", "Protheus"),
+    "P10": ("Planilha sem cronograma com saldo a medir", "Confirma na base o risco do A1", "Importação"),
+    "P11": ("Parcelas em dobro na CNF (mesma parcela, competência e valor 2x)",
+            "Σ CNF e a medição saem em dobro", "Importação (apagar o cronograma repetido)"),
+    "P12": ("Competência da CNF 1 mês antes da do JSON (mesmos valores)",
+            "Fatura cai na competência anterior à combinada", "Definir convenção: Importação ou Protheus"),
+}
+
+
+def _ctr_chave(numero):
+    return re.sub(r"\D", "", str(numero or ""))
+
+
+def _ctr_num(v):
+    """'1.234,56' | '1234,56' | '1234.56' | 1234.56 → float. Vazio → None."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip().replace(" ", "")
+    if not s:
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _ctr_mes(comp):
+    """'MM/AAAA' → índice de mês (ano*12+mês-1). Inválido → None."""
+    m = re.match(r"^\s*(\d{1,2})/(\d{4})\s*$", str(comp or ""))
+    return int(m.group(2)) * 12 + int(m.group(1)) - 1 if m else None
+
+
+def _ctr_mes_str(k):
+    return f"{k % 12 + 1:02d}/{k // 12}" if k is not None else ""
+
+
+def _ctr_analisa(p, hoje=None):
+    """Planilha resumida pelo navegador → campos calculados + divergências A*.
+
+    As regras são as da análise de 16/12/2026 (504 contratos da Dígitro):
+    o item da planilha é o SALDO (= soma do cronograma novo); o legado só traz
+    parcelas PAGAS; a competência usa duas convenções — A (mês do serviço) e
+    B (mês seguinte) — e cada planilha é julgada pela sua.
+    """
+    hoje = hoje or time.strftime("%Y%m%d")
+    lim30 = time.strftime("%Y%m%d", time.localtime(time.time() - 30 * 86400))
+    parc = [x for x in (p.get("parcelas") or []) if isinstance(x, dict)]
+    ks = [_ctr_mes(x.get("competencia")) for x in parc]
+    ks_ok = [k for k in ks if k is not None]
+    vit = round(sum((_ctr_num(i.get("valor")) or 0) for i in (p.get("itens") or [])), 2)
+    soma = round(sum((_ctr_num(x.get("valor")) or 0) for x in parc), 2)
+    leg = p.get("legado") or {}
+    n_leg, soma_leg = int(leg.get("n") or 0), _ctr_num(leg.get("soma")) or 0
+    ult = leg.get("ultimo") or None
+    vo = _ctr_num(p.get("valorOriginal")) or 0
+    ini = str(p.get("dataInicio") or "")
+    vig = int(p.get("vigencia") or 0)
+    fim = (int(ini[:4]) * 12 + int(ini[4:6]) - 1 + vig - 1) if re.match(r"^\d{8}$", ini) and vig else None
+
+    ref = None
+    if ult:
+        m = re.search(r"Ref[\.:]?\s*(\d\d)/(\d\d)/(\d{2,4})", ult.get("descricao") or "")
+        if m:
+            a = int(m.group(3)); a = a + 2000 if a < 100 else a
+            ref = a * 12 + int(m.group(2)) - 1
+        elif re.match(r"^\d{8}$", str(ult.get("previsao") or "")):
+            pv = str(ult["previsao"]); ref = int(pv[:4]) * 12 + int(pv[4:6]) - 2
+
+    vals = [(_ctr_num(x.get("valor")) or 0) for x in parc]
+    mensal = max(set(vals), key=vals.count) if vals else None
+    div, conv = [], ""
+    if not parc and vit > CTR_TOL:
+        div.append("A1" if n_leg and abs(soma_leg - vit) <= CTR_TOL else "A2")
+    if "A1" not in div and abs(vo - soma_leg - soma) > CTR_TOL:
+        div.append("A3")
+    if len(set(ks_ok)) != len(ks_ok):
+        div.append("A4")
+    if ks_ok != sorted(ks_ok):
+        div.append("A5")
+    if ks_ok:
+        gap = (min(ks_ok) - ref) if ref is not None else None
+        if gap in (1, 2):
+            conv = "A" if gap == 1 else "B"
+        if gap is not None and gap < 1:
+            div.append("A6")
+        if gap is not None and gap > 2:
+            div.append("A7")
+        if fim is not None:
+            s = (gap - 1) if gap in (1, 2) else (1 if max(ks_ok) - fim >= 1 else 0)
+            off = max(ks_ok) - fim
+            if off > s:
+                div.append("A8")
+            if off < s:
+                div.append("A9")
+    ult_val = _ctr_num(ult.get("valor")) if ult else None
+    if parc and ult_val and mensal and abs(mensal - ult_val) / ult_val > 0.15:
+        div.append("A10")
+    if any(str(x.get("dataMedicao") or "") < lim30 for x in parc if x.get("dataMedicao")):
+        div.append("A11")
+    if not (p.get("vendedor") or "").strip():
+        div.append("A12")
+    if (p.get("clienteCtr"), p.get("lojaCtr")) != (p.get("cliente"), p.get("loja")):
+        div.append("I1")
+    return {
+        "valor_itens": vit, "n_parcelas": len(parc), "soma_parcelas": soma,
+        "valor_mensal": mensal, "prim_comp": _ctr_mes_str(min(ks_ok)) if ks_ok else "",
+        "ult_comp": _ctr_mes_str(max(ks_ok)) if ks_ok else "",
+        "ult_leg_ref": _ctr_mes_str(ref) if ref is not None else "",
+        "ult_leg_valor": ult_val, "n_legado": n_leg, "soma_legado": round(soma_leg, 2),
+        "convencao": conv, "divergencias": div,
+        "parcelas": [{"competencia": x.get("competencia"), "dataMedicao": x.get("dataMedicao"),
+                      "dataVencimento": x.get("dataVencimento"),
+                      "valor": _ctr_num(x.get("valor"))} for x in parc],
+    }
+
+
+def _ctr_sql(sufixo):
+    """SELECT único (Oracle): 1 linha por parcela; planilha sem cronograma sai
+    com 1 linha e o CNF vazio. Sem ';' no fim e sem ';' nos textos — o CSV da
+    REST é separado por ';' e sem aspas."""
+    s = re.sub(r"\W", "", sufixo or "010")
+    nome = lambda campo: (f"(SELECT MAX(REPLACE(TRIM(A1.{campo}), ';', ',')) FROM SA1{s} A1 "
+                          f"WHERE A1.D_E_L_E_T_ = ' ' AND A1.A1_COD = CNA.CNA_CLIENT "
+                          f"AND A1.A1_LOJA = CNA.CNA_LOJACL)")
+    return f"""SELECT CN9.CN9_FILIAL AS FILIAL, TRIM(CN9.CN9_NUMERO) AS CONTRATO, CN9.CN9_REVISA AS REVISAO,
+       CN9.CN9_SITUAC AS SITUACAO, CN9.CN9_TPCTO AS TIPO_CTR, CN9.CN9_DTINIC AS DT_INICIO,
+       CN9.CN9_DTFIM AS DT_FIM, CN9.CN9_CONDPG AS COND_PAG, CN9.CN9_VLATU AS CN9_VLATU,
+       CN9.CN9_SALDO AS CN9_SALDO, CNA.CNA_NUMERO AS PLANILHA, CNA.CNA_TIPPLA AS TIPO_PLAN,
+       CNA.CNA_CLIENT AS CLIENTE, CNA.CNA_LOJACL AS LOJA, {nome('A1_NOME')} AS NOME_CLIENTE,
+       {nome('A1_CGC')} AS CNPJ, CNA.CNA_VLTOT AS CNA_VLTOT, CNA.CNA_SALDO AS CNA_SALDO,
+       ITN.QTD_ITENS AS QTD_ITENS, ITN.PRODUTOS AS PRODUTOS, ITN.SOMA_ITENS AS SOMA_CNB,
+       ITN.SALDO_MED AS SALDO_MED_CNB, CNF.CNF_NUMERO AS CRONOGRAMA, CNF.CNF_PARCEL AS PARCELA, CNF.CNF_COMPET AS COMPETENCIA,
+       CNF.CNF_PRUMED AS DT_PREV_MEDICAO, CNF.CNF_DTVENC AS DT_VENCIMENTO,
+       CNF.CNF_VLPREV AS VL_PREVISTO, CNF.CNF_VLREAL AS VL_REALIZADO, CNF.CNF_SALDO AS SALDO_PARCELA
+  FROM CN9{s} CN9
+  JOIN CNA{s} CNA ON CNA.D_E_L_E_T_ = ' ' AND CNA.CNA_FILIAL = CN9.CN9_FILIAL
+   AND CNA.CNA_CONTRA = CN9.CN9_NUMERO AND CNA.CNA_REVISA = CN9.CN9_REVISA
+  LEFT JOIN (SELECT CNB_FILIAL, CNB_CONTRA, CNB_REVISA, CNB_NUMERO, COUNT(*) AS QTD_ITENS,
+                    LISTAGG(TRIM(CNB_PRODUT), '|') WITHIN GROUP (ORDER BY CNB_ITEM) AS PRODUTOS,
+                    SUM(CNB_VLTOT) AS SOMA_ITENS, SUM(CNB_SLDMED) AS SALDO_MED
+               FROM CNB{s} WHERE D_E_L_E_T_ = ' '
+              GROUP BY CNB_FILIAL, CNB_CONTRA, CNB_REVISA, CNB_NUMERO) ITN
+    ON ITN.CNB_FILIAL = CNA.CNA_FILIAL AND ITN.CNB_CONTRA = CNA.CNA_CONTRA
+   AND ITN.CNB_REVISA = CNA.CNA_REVISA AND ITN.CNB_NUMERO = CNA.CNA_NUMERO
+  LEFT JOIN CNF{s} CNF ON CNF.D_E_L_E_T_ = ' ' AND CNF.CNF_FILIAL = CNA.CNA_FILIAL
+   AND CNF.CNF_CONTRA = CNA.CNA_CONTRA AND CNF.CNF_REVISA = CNA.CNA_REVISA
+   AND CNF.CNF_NUMPLA = CNA.CNA_NUMERO
+ WHERE CN9.D_E_L_E_T_ = ' ' AND CN9.CN9_REVATU = ' '
+ ORDER BY CN9.CN9_NUMERO, CNA.CNA_NUMERO, CNF.CNF_NUMERO, CNF.CNF_PARCEL"""
+
+
+CTR_COLS_OBRIG = {"CONTRATO", "PLANILHA", "CNA_VLTOT", "COMPETENCIA", "VL_PREVISTO"}
+
+
+def _ctr_parse_protheus(linhas):
+    """Linhas do SELECT (1ª = cabeçalho) → planilhas agrupadas com parcelas."""
+    if not linhas:
+        return None
+    cab = [re.sub(r"\W", "", (c or "").strip().upper()) for c in linhas[0]]
+    if not CTR_COLS_OBRIG <= set(cab):
+        return None
+    pl = {}
+    for ln in linhas[1:]:
+        if not any((c or "").strip() for c in ln):
+            continue
+        r = {c: (ln[i].strip() if i < len(ln) and ln[i] is not None else "") for i, c in enumerate(cab)}
+        chave = _ctr_chave(r.get("CONTRATO"))
+        if not chave:
+            continue
+        k = (r.get("FILIAL") or "", chave, r.get("PLANILHA") or "")
+        if k not in pl:
+            pl[k] = {"filial": k[0], "contrato": r.get("CONTRATO"), "contrato_chave": chave,
+                     "revisao": r.get("REVISAO"), "situacao": r.get("SITUACAO"),
+                     "tipo_ctr": r.get("TIPO_CTR"), "dt_inicio": r.get("DT_INICIO"),
+                     "dt_fim": r.get("DT_FIM"), "cond_pag": r.get("COND_PAG"),
+                     "cn9_vlatu": _ctr_num(r.get("CN9_VLATU")), "cn9_saldo": _ctr_num(r.get("CN9_SALDO")),
+                     "planilha": k[2], "tipo_plan": r.get("TIPO_PLAN"),
+                     "cliente": r.get("CLIENTE"), "loja": r.get("LOJA"),
+                     "nome_cliente": r.get("NOME_CLIENTE"), "cnpj": r.get("CNPJ"),
+                     "cna_vltot": _ctr_num(r.get("CNA_VLTOT")), "cna_saldo": _ctr_num(r.get("CNA_SALDO")),
+                     "qtd_itens": int(_ctr_num(r.get("QTD_ITENS")) or 0), "produtos": r.get("PRODUTOS"),
+                     "soma_cnb": _ctr_num(r.get("SOMA_CNB")), "saldo_med_cnb": _ctr_num(r.get("SALDO_MED_CNB")),
+                     "parcelas": []}
+        if (r.get("COMPETENCIA") or r.get("PARCELA")):
+            pl[k]["parcelas"].append({
+                "cronograma": r.get("CRONOGRAMA"), "parcela": r.get("PARCELA"),
+                "competencia": r.get("COMPETENCIA"),
+                "dataMedicao": r.get("DT_PREV_MEDICAO"), "dataVencimento": r.get("DT_VENCIMENTO"),
+                "valor": _ctr_num(r.get("VL_PREVISTO")), "realizado": _ctr_num(r.get("VL_REALIZADO")),
+                "saldo": _ctr_num(r.get("SALDO_PARCELA"))})
+    for v in pl.values():
+        v["n_parcelas"] = len(v["parcelas"])
+        v["soma_parcelas"] = round(sum(x["valor"] or 0 for x in v["parcelas"]), 2)
+    return list(pl.values())
+
+
+def _ctr_gravar_coleta(customer, amb, planilhas, origem, environment=None, duracao_ms=0, linhas=0):
+    con = db()
+    con.autocommit = False
+    try:
+        with con, con.cursor() as cur:
+            cur.execute("""insert into cockpit.ctrimp_coletas
+                             (customer, ambiente, origem, environment, duracao_ms, linhas,
+                              contratos, planilhas, disparado_por)
+                           values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                        (customer, amb, origem, environment, duracao_ms, linhas,
+                         len({p["contrato_chave"] for p in planilhas}), len(planilhas), current_user()))
+            cid = cur.fetchone()[0]
+            if planilhas:
+                execute_values(cur, """insert into cockpit.ctrimp_protheus
+                    (coleta_id, filial, contrato, contrato_chave, revisao, situacao, tipo_ctr,
+                     dt_inicio, dt_fim, cond_pag, cn9_vlatu, cn9_saldo, planilha, tipo_plan,
+                     cliente, loja, nome_cliente, cnpj, cna_vltot, cna_saldo, qtd_itens, produtos,
+                     soma_cnb, saldo_med_cnb, n_parcelas, soma_parcelas, parcelas) values %s
+                    on conflict do nothing""",
+                    [(cid, p["filial"], p["contrato"], p["contrato_chave"], p["revisao"], p["situacao"],
+                      p["tipo_ctr"], p["dt_inicio"], p["dt_fim"], p["cond_pag"], p["cn9_vlatu"],
+                      p["cn9_saldo"], p["planilha"], p["tipo_plan"], p["cliente"], p["loja"],
+                      p["nome_cliente"], p["cnpj"], p["cna_vltot"], p["cna_saldo"], p["qtd_itens"],
+                      p["produtos"], p["soma_cnb"], p["saldo_med_cnb"], p["n_parcelas"],
+                      p["soma_parcelas"], json.dumps(p["parcelas"], ensure_ascii=False))
+                     for p in planilhas], page_size=500)
+            # Guarda as 3 últimas coletas por base: a anterior serve de "antes".
+            cur.execute("""delete from cockpit.ctrimp_coletas where customer=%s and ambiente=%s
+                             and id not in (select id from cockpit.ctrimp_coletas
+                                             where customer=%s and ambiente=%s
+                                             order by lido_em desc limit 3)""",
+                        (customer, amb, customer, amb))
+    finally:
+        con.close()
+    return cid
+
+
+def _ctr_lote(customer):
+    return q("""select id, nome, carregado_em, carregado_por, contratos, planilhas
+                  from cockpit.ctrimp_lotes where customer=%s and planilhas > 0
+                 order by carregado_em desc limit 1""", (customer,), one=True)
+
+
+def _ctr_coleta(customer, amb):
+    return q("""select id, ambiente, origem, environment, lido_em, duracao_ms, linhas,
+                       contratos, planilhas, disparado_por
+                  from cockpit.ctrimp_coletas where customer=%s and ambiente=%s
+                 order by lido_em desc limit 1""", (customer, amb), one=True)
+
+
+def _ctr_par_planilhas(esp, prot):
+    """Casa planilhas do JSON (seq 1..n) com as da base (CNA_NUMERO) de UM
+    contrato: primeiro por número (000001 = seq 1), o resto por posição."""
+    prot = sorted(prot, key=lambda p: p["planilha"])
+    livres = list(prot)
+    par = {}
+    for e in esp:
+        m = next((p for p in livres if (_ctr_num(p["planilha"]) or -1) == e["seq"]), None)
+        if m:
+            par[e["seq"]] = m; livres.remove(m)
+    for e in esp:
+        if e["seq"] not in par and livres:
+            par[e["seq"]] = livres.pop(0)
+    return par, livres
+
+
+def _ctr_diverge_parcelas(pe, pp):
+    """Quantas competências diferem (falta num lado ou valor diferente)."""
+    a, b = {}, {}
+    for x in pe or []:
+        a[x.get("competencia")] = a.get(x.get("competencia"), 0) + (x.get("valor") or 0)
+    for x in pp or []:
+        b[x.get("competencia")] = b.get(x.get("competencia"), 0) + (x.get("valor") or 0)
+    return sum(1 for c in set(a) | set(b)
+               if c not in a or c not in b or abs(a[c] - b[c]) > CTR_TOL)
+
+
+def _ctr_por_comp(parcelas, unicas=False, desloca=0):
+    """Parcelas → {competência 'MM/AAAA': Σ valor}. unicas: conta uma vez a
+    parcela repetida (mesma parcela+competência+valor, cronograma em dobro);
+    desloca: meses somados à competência."""
+    vistos, m = set(), {}
+    for x in parcelas or []:
+        k = _ctr_mes(x.get("competencia"))
+        if k is None:
+            continue
+        if unicas:
+            ident = (str(x.get("parcela") or "").strip(), k, round(x.get("valor") or 0, 2))
+            if ident in vistos:
+                continue
+            vistos.add(ident)
+        c = _ctr_mes_str(k + desloca)
+        m[c] = round(m.get(c, 0) + (x.get("valor") or 0), 2)
+    return m
+
+
+def _ctr_cronograma(pe, pp):
+    """Compara cronograma JSON × CNF de uma planilha.
+    → (classe, em_dobro, {comp: valor da CNF ajustada}) — classe ∈ igual |
+    deslocada | diferente | sem; a CNF ajustada tira as parcelas em dobro e,
+    se a planilha está deslocada, move a competência +1 mês."""
+    a = _ctr_por_comp(pe)
+    b = _ctr_por_comp(pp, unicas=True)
+    bruto = sum(1 for x in pp or [] if _ctr_mes(x.get("competencia")) is not None)
+    unicas = len({(str(x.get("parcela") or "").strip(), _ctr_mes(x.get("competencia")), round(x.get("valor") or 0, 2))
+                  for x in pp or [] if _ctr_mes(x.get("competencia")) is not None})
+    dobro = bruto > unicas
+    igual = lambda x, y: set(x) == set(y) and all(abs(x[c] - y[c]) <= CTR_TOL for c in x)
+    if not a and not b:
+        return "sem", dobro, b
+    if igual(a, b):
+        return "igual", dobro, b
+    sh = _ctr_por_comp(pp, unicas=True, desloca=1)
+    if igual(a, sh):
+        return "deslocada", dobro, sh
+    return "diferente", dobro, b
+
+
+def _ctr_comparar(customer, amb):
+    lote, col = _ctr_lote(customer), _ctr_coleta(customer, amb)
+    esp = q("""select contrato, contrato_chave, seq, arquivo, tipo_venda, cliente_ctr, loja_ctr,
+                      cliente, loja, tipo_plan, produtos, data_inicio, vigencia, cond_pag, vendedor,
+                      valor_original, valor_itens, n_legado, soma_legado, ult_leg_ref, ult_leg_valor,
+                      n_parcelas, soma_parcelas, valor_mensal, prim_comp, ult_comp, convencao,
+                      divergencias, parcelas
+                 from cockpit.ctrimp_esperado where lote_id=%s""", (lote["id"],)) if lote else []
+    prot = q("""select * from cockpit.ctrimp_protheus where coleta_id=%s""", (col["id"],)) if col else []
+    pe_por, pp_por = {}, {}
+    for e in esp:
+        pe_por.setdefault(e["contrato_chave"], []).append(e)
+    for p in prot:
+        pp_por.setdefault(p["contrato_chave"], []).append(p)
+    f = lambda v: float(v) if v is not None else None
+    linhas = []
+    for chave, es in pe_por.items():
+        ps = pp_por.get(chave, [])
+        par, sobra = _ctr_par_planilhas(es, ps) if ps else ({}, [])
+        for e in sorted(es, key=lambda x: x["seq"]):
+            p = par.get(e["seq"])
+            pd = []
+            if col:
+                if not ps:
+                    pd.append("P01")
+                elif not p:
+                    pd.append("P02")
+                else:
+                    if (p["cliente"] or "").strip() != (e["cliente"] or "").strip() or \
+                       (p["loja"] or "").strip() != (e["loja"] or "").strip():
+                        pd.append("P04")
+                    if abs((f(p["soma_cnb"]) or 0) - (f(e["valor_itens"]) or 0)) > CTR_TOL:
+                        pd.append("P05")
+                    if (p["n_parcelas"] or 0) != (e["n_parcelas"] or 0):
+                        pd.append("P06")
+                    if abs((f(p["soma_parcelas"]) or 0) - (f(e["soma_parcelas"]) or 0)) > CTR_TOL:
+                        pd.append("P07")
+                    cls, dobro, _aj = _ctr_cronograma(e["parcelas"], p["parcelas"])
+                    if _ctr_diverge_parcelas(e["parcelas"], p["parcelas"]):
+                        pd.append("P08")
+                    if dobro:
+                        pd.append("P11")
+                    if cls == "deslocada":
+                        pd.append("P12")
+                    if (p["situacao"] or "").strip() != "05":
+                        pd.append("P09")
+                    if not p["n_parcelas"] and (f(p["cna_saldo"]) or 0) > CTR_TOL:
+                        pd.append("P10")
+            linhas.append({
+                "contrato": e["contrato"], "chave": chave, "seq": e["seq"], "tipo": e["tipo_venda"],
+                "cliente": f"{e['cliente']}/{e['loja']}", "cliente_ctr": f"{e['cliente_ctr']}/{e['loja_ctr']}",
+                "tipo_plan": e["tipo_plan"], "produtos": e["produtos"], "inicio": e["data_inicio"],
+                "vigencia": e["vigencia"], "vendedor": e["vendedor"],
+                "valor_original": f(e["valor_original"]), "valor_itens": f(e["valor_itens"]),
+                "n_legado": e["n_legado"], "soma_legado": f(e["soma_legado"]),
+                "ult_leg_ref": e["ult_leg_ref"], "ult_leg_valor": f(e["ult_leg_valor"]),
+                "n_parcelas": e["n_parcelas"], "soma_parcelas": f(e["soma_parcelas"]),
+                "valor_mensal": f(e["valor_mensal"]), "prim_comp": e["prim_comp"],
+                "ult_comp": e["ult_comp"], "convencao": e["convencao"],
+                "div_json": list(e["divergencias"] or []), "div_base": pd,
+                "p": None if not p else {
+                    "planilha": p["planilha"], "filial": p["filial"], "revisao": p["revisao"],
+                    "situacao": p["situacao"], "tipo_ctr": p["tipo_ctr"],
+                    "cliente": f"{p['cliente']}/{p['loja']}", "nome": p["nome_cliente"],
+                    "cnpj": p["cnpj"], "cna_vltot": f(p["cna_vltot"]), "cna_saldo": f(p["cna_saldo"]),
+                    "soma_cnb": f(p["soma_cnb"]), "n_parcelas": p["n_parcelas"],
+                    "soma_parcelas": f(p["soma_parcelas"]),
+                    "cronograma": cls, "em_dobro": dobro},
+            })
+        for p in sobra:
+            linhas.append({"contrato": p["contrato"], "chave": chave, "seq": None, "tipo": None,
+                           "cliente": f"{p['cliente']}/{p['loja']}", "div_json": [], "div_base": ["P03"],
+                           "p": {"planilha": p["planilha"], "situacao": p["situacao"],
+                                 "cliente": f"{p['cliente']}/{p['loja']}", "nome": p["nome_cliente"],
+                                 "cna_vltot": f(p["cna_vltot"]), "cna_saldo": f(p["cna_saldo"]),
+                                 "soma_cnb": f(p["soma_cnb"]), "n_parcelas": p["n_parcelas"],
+                                 "soma_parcelas": f(p["soma_parcelas"])}})
+    # Contratos da base que não estão no JSON não entram: a base tem outros
+    # contratos legítimos. A conta deles vai no resumo.
+    fora = len(set(pp_por) - set(pe_por))
+    nomes = {}
+    for p in prot:
+        if p["nome_cliente"]:
+            nomes[f"{p['cliente']}/{p['loja']}"] = p["nome_cliente"]
+    return lote, col, linhas, fora, nomes
+
+
+@app.get("/api/contratos/<customer>")
+def api_contratos(customer):
+    if (r := require_auth()):
+        return r
+    if (d := deny_aba(customer, "contratos")):
+        return d
+    amb = _amb_path(request.args.get("ambiente") or "producao") or "producao"
+    lote, col, linhas, fora, nomes = _ctr_comparar(customer, amb)
+    return _json({"ok": True, "customer": customer, "ambiente": amb, "lote": lote,
+                  "coleta": col, "coletas": {a: _ctr_coleta(customer, a) for a in AMBIENTES},
+                  "ambientes": {a: bool(_cfg_ambiente(customer, a)) for a in AMBIENTES},
+                  "codigos": {k: {"titulo": v[0], "impacto": v[1], "ajuste": v[2]}
+                              for k, v in CTR_CODIGOS.items()},
+                  "linhas": linhas, "contratos_fora_do_json": fora, "nomes": nomes})
+
+
+@app.get("/api/contratos/<customer>/planilha")
+def api_contratos_planilha(customer):
+    """Parcelas lado a lado de UMA planilha: ?chave=01042022&seq=1&ambiente=producao"""
+    if (r := require_auth()):
+        return r
+    if (d := deny_aba(customer, "contratos")):
+        return d
+    amb = _amb_path(request.args.get("ambiente") or "producao") or "producao"
+    chave = _ctr_chave(request.args.get("chave"))
+    seq = int(request.args.get("seq") or 0)
+    lote, col = _ctr_lote(customer), _ctr_coleta(customer, amb)
+    es = q("""select seq, parcelas from cockpit.ctrimp_esperado
+               where lote_id=%s and contrato_chave=%s""", (lote["id"], chave)) if lote else []
+    ps = q("""select planilha, cliente, loja, situacao, parcelas from cockpit.ctrimp_protheus
+               where coleta_id=%s and contrato_chave=%s""", (col["id"], chave)) if col else []
+    par, _s = _ctr_par_planilhas([{"seq": e["seq"]} for e in es], ps) if ps else ({}, [])
+    e = next((x for x in es if x["seq"] == seq), None)
+    p = par.get(seq)
+    return _json({"ok": True, "esperado": (e or {}).get("parcelas") or [],
+                  "protheus": (p or {}).get("parcelas") or [], "planilha": (p or {}).get("planilha")})
+
+
+@app.get("/api/contratos/<customer>/competencias")
+def api_contratos_competencias(customer):
+    """Valor a faturar por competência, planilha a planilha (para a vista
+    "Por competência"): j = cronograma do JSON; b = CNF como está na base;
+    a = CNF ajustada (sem parcelas em dobro e, nas planilhas deslocadas,
+    competência +1 mês). Linhas casadas como em /api/contratos."""
+    if (r := require_auth()):
+        return r
+    if (d := deny_aba(customer, "contratos")):
+        return d
+    amb = _amb_path(request.args.get("ambiente") or "producao") or "producao"
+    lote, col = _ctr_lote(customer), _ctr_coleta(customer, amb)
+    es = q("""select contrato_chave, seq, parcelas from cockpit.ctrimp_esperado where lote_id=%s""",
+           (lote["id"],)) if lote else []
+    ps = q("""select contrato_chave, planilha, parcelas from cockpit.ctrimp_protheus where coleta_id=%s""",
+           (col["id"],)) if col else []
+    pe_por, pp_por = {}, {}
+    for e in es:
+        pe_por.setdefault(e["contrato_chave"], []).append(e)
+    for p in ps:
+        pp_por.setdefault(p["contrato_chave"], []).append(p)
+    out = []
+    for chave, lista in pe_por.items():
+        par, _s = _ctr_par_planilhas(lista, pp_por.get(chave, [])) if pp_por.get(chave) else ({}, [])
+        for e in lista:
+            p = par.get(e["seq"])
+            pp = (p or {}).get("parcelas") or []
+            _c, _d, aj = _ctr_cronograma(e["parcelas"], pp)
+            out.append({"chave": chave, "seq": e["seq"], "j": _ctr_por_comp(e["parcelas"]),
+                        "b": _ctr_por_comp(pp), "a": aj if p else {}})
+    fora = {}
+    for chave, lista in pp_por.items():
+        if chave in pe_por:
+            continue
+        for p in lista:
+            for c, v in _ctr_por_comp(p["parcelas"]).items():
+                fora[c] = round(fora.get(c, 0) + v, 2)
+    return _json({"ok": True, "planilhas": out, "fora_do_json": fora,
+                  "coleta": col and col.get("id"), "lote": lote and lote.get("id")})
+
+
+@app.post("/api/contratos/<customer>/esperado")
+def api_contratos_esperado(customer):
+    """Recebe as planilhas resumidas dos JSONs (em lotes) e grava o ESPERADO.
+
+        POST /api/contratos/000348D0/esperado
+        {"lote": null|123, "nome": "CONTRATOS-IMPORTADOS-15-12", "planilhas": [...]}
+
+    lote null abre um lote novo; os envios seguintes mandam o id devolvido.
+    """
+    if (r := require_interno()):
+        return r
+    if (d := deny_aba(customer, "contratos")):
+        return d
+    corpo = request.get_json(silent=True) or {}
+    pls = corpo.get("planilhas") or []
+    if not pls:
+        return _err(400, "Nenhuma planilha recebida.")
+    if len(pls) > CTR_MAX_PLANILHAS_POR_ENVIO:
+        return _err(413, f"Mande no máximo {CTR_MAX_PLANILHAS_POR_ENVIO} planilhas por envio.")
+    lote = corpo.get("lote")
+    if lote:
+        ok = q("select id from cockpit.ctrimp_lotes where id=%s and customer=%s",
+               (int(lote), customer), one=True)
+        if not ok:
+            return _err(404, "Lote não encontrado para este cliente — recomece o envio.")
+        lote = ok["id"]
+    else:
+        lote = q("""insert into cockpit.ctrimp_lotes (customer, nome, carregado_por)
+                    values (%s,%s,%s) returning id""",
+                 (customer, (corpo.get("nome") or "")[:200] or None, current_user()), one=True)["id"]
+    linhas = []
+    for p in pls:
+        num = str(p.get("contrato") or "").strip()
+        chave = _ctr_chave(num)
+        if not chave:
+            continue
+        a = _ctr_analisa(p)
+        linhas.append((lote, customer, (p.get("arquivo") or "")[:200], num, chave, int(p.get("seq") or 1),
+                       p.get("tipoVenda"), p.get("clienteCtr"), p.get("lojaCtr"), p.get("cliente"),
+                       p.get("loja"), p.get("tipoPlanilha"),
+                       "|".join(str(i.get("produto") or "") for i in (p.get("itens") or [])),
+                       p.get("dataInicio"), int(p.get("vigencia") or 0) or None, p.get("condicaoPagamento"),
+                       p.get("vendedor"), _ctr_num(p.get("valorOriginal")), a["valor_itens"],
+                       a["n_legado"], a["soma_legado"], a["ult_leg_ref"], a["ult_leg_valor"],
+                       a["n_parcelas"], a["soma_parcelas"], a["valor_mensal"], a["prim_comp"],
+                       a["ult_comp"], a["convencao"], a["divergencias"],
+                       json.dumps(a["parcelas"], ensure_ascii=False)))
+    with db() as c, c.cursor() as cur:
+        execute_values(cur, """insert into cockpit.ctrimp_esperado
+            (lote_id, customer, arquivo, contrato, contrato_chave, seq, tipo_venda, cliente_ctr,
+             loja_ctr, cliente, loja, tipo_plan, produtos, data_inicio, vigencia, cond_pag, vendedor,
+             valor_original, valor_itens, n_legado, soma_legado, ult_leg_ref, ult_leg_valor,
+             n_parcelas, soma_parcelas, valor_mensal, prim_comp, ult_comp, convencao,
+             divergencias, parcelas) values %s
+            on conflict (lote_id, contrato_chave, seq) do update set
+              arquivo=excluded.arquivo, valor_itens=excluded.valor_itens,
+              n_parcelas=excluded.n_parcelas, soma_parcelas=excluded.soma_parcelas,
+              divergencias=excluded.divergencias, parcelas=excluded.parcelas""",
+            linhas, page_size=200)
+        cur.execute("""update cockpit.ctrimp_lotes l set
+                         contratos=(select count(distinct contrato_chave) from cockpit.ctrimp_esperado where lote_id=l.id),
+                         planilhas=(select count(*) from cockpit.ctrimp_esperado where lote_id=l.id)
+                       where id=%s""", (lote,))
+    return _json({"ok": True, "lote": lote, "gravadas": len(linhas)})
+
+
+@app.get("/api/contratos/<customer>/script")
+def api_contratos_script(customer):
+    if (r := require_interno()):
+        return r
+    if (d := deny_aba(customer, "contratos")):
+        return d
+    amb = _amb_path(request.args.get("ambiente") or "producao") or "producao"
+    cfg = _cfg_ambiente(customer, amb) or {}
+    sufixo = _aud_sufixo(cfg) if cfg else "010"
+    rot = {"producao": "Producao", "teste": "Teste"}[amb]
+    sql = (f"-- Contratos importados - {customer} - base {rot} - sufixo {sufixo} - Oracle.\n"
+           "-- 1 linha por parcela (CNF). Exportar o resultado em CSV com cabecalho.\n" + _ctr_sql(sufixo))
+    return _json({"ok": True, "ambiente": amb, "sufixo": sufixo, "sql": sql})
+
+
+@app.post("/api/contratos/<customer>/coletar")
+def api_contratos_coletar(customer):
+    """Lê CN9/CNA/CNB/CNF/SA1 de UMA base pela REST e grava a coleta."""
+    if (r := require_interno()):
+        return r
+    if (d := deny_aba(customer, "contratos")):
+        return d
+    amb = _amb_path(request.args.get("ambiente") or "")
+    if not amb:
+        return _err(400, "Ambiente inválido — use 'producao' ou 'teste'.")
+    cfg = _cfg_ambiente(customer, amb)
+    if not cfg:
+        return _err(404, f"Ambiente {amb} ainda não cadastrado — preencha a REST em ⚙ Ambiente.")
+    if not cfg.get("ativo"):
+        return _err(409, f"Ambiente {amb} está inativo.")
+    if (cfg.get("banco") or "oracle").lower() != "oracle":
+        return _err(409, "O SELECT dos contratos está escrito para Oracle. Use 🗄 Script SQL "
+                         "adaptado e suba o CSV.")
+    ini = time.time()
+    try:
+        heads, auth, tok, _tmo = _sessao_protheus(cfg, customer, amb)
+    except RuntimeError as e:
+        return _err(500, str(e))
+    if not tok:
+        return _err(409, "Sem token cadastrado para este ambiente — a REST recusa sem o X-TSC-Token.")
+    prazo = min(int(cfg.get("timeout_s") or 45), TIMEOUT_TETO)
+    try:
+        r = requests.post(f"{cfg['url_rest']}/query",
+                          json={"token": tok, "tipo": "cadastros", "sql": _ctr_sql(_aud_sufixo(cfg)),
+                                "limite": max(int(cfg.get("limite_linhas") or 50000), 50000)},
+                          headers=heads, auth=auth,
+                          params={"empresa": cfg.get("empresa") or "01", "filial": cfg.get("filial") or "01"},
+                          timeout=prazo, verify=_verifica_tls(cfg))
+    except requests.RequestException as e:
+        _log_coleta(customer, amb, "contratos", ini, False, erro=type(e).__name__)
+        return _err(502, f"Falha ao chamar a base: {type(e).__name__}. Sem resposta em {prazo}s — "
+                         "use 🗄 Script SQL no console TCloud e suba o CSV.")
+    dados = _json_da_resposta(r)
+    if r.status_code >= 400 or not dados.get("ok"):
+        msg = dados.get("erro") or f"HTTP {r.status_code}: {_trecho(r)}"
+        _log_coleta(customer, amb, "contratos", ini, False, erro=msg, http_status=r.status_code)
+        return _err(502, msg)
+    if dados.get("truncado"):
+        return _err(502, "A leitura bateu o limite de linhas e veio truncada. Suba o limite em "
+                         "⚙ Ambiente ou use 🗄 Script SQL.")
+    linhas = _aud_csv(dados.get("csv") or "")
+    pls = _ctr_parse_protheus(linhas)
+    if pls is None:
+        return _err(502, "A base respondeu, mas sem as colunas esperadas (CONTRATO, PLANILHA, "
+                         "CNA_VLTOT, COMPETENCIA, VL_PREVISTO).")
+    _ctr_gravar_coleta(customer, amb, pls, "rest", environment=dados.get("environment"),
+                       duracao_ms=int((time.time() - ini) * 1000), linhas=max(len(linhas) - 1, 0))
+    _log_coleta(customer, amb, "contratos", ini, True, linhas=max(len(linhas) - 1, 0), itens=len(pls))
+    return api_contratos(customer)
+
+
+@app.post("/api/contratos/<customer>/upload")
+def api_contratos_upload(customer):
+    """CSV do 🗄 Script SQL rodado no console TCloud.
+
+        POST /api/contratos/000348D0/upload?ambiente=producao
+        {"arquivos": [{"nome": "contratos.csv", "texto": "FILIAL;CONTRATO;..."}]}
+    """
+    if (r := require_interno()):
+        return r
+    if (d := deny_aba(customer, "contratos")):
+        return d
+    amb = _amb_path(request.args.get("ambiente") or "")
+    if not amb:
+        return _err(400, "Ambiente inválido — use 'producao' ou 'teste'.")
+    arqs = (request.get_json(silent=True) or {}).get("arquivos") or []
+    if not arqs:
+        return _err(400, "Nenhum arquivo recebido.")
+    todas, n = [], 0
+    for a in arqs:
+        linhas = _proto_linhas_csv(a.get("texto") or "")
+        pls = _ctr_parse_protheus(linhas)
+        if pls is None:
+            return _err(400, f"{a.get('nome')}: cabeçalho fora do padrão do script "
+                             "(precisa de CONTRATO, PLANILHA, CNA_VLTOT, COMPETENCIA, VL_PREVISTO).")
+        todas += pls
+        n += max(len(linhas) - 1, 0)
+    ini = time.time()
+    _ctr_gravar_coleta(customer, amb, todas, "upload", environment="upload", linhas=n)
+    _log_coleta(customer, amb, "contratos", ini, True, linhas=n, itens=len(todas))
+    return api_contratos(customer)
 
 
 # ============================================================================
