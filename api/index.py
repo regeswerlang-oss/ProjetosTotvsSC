@@ -8637,6 +8637,8 @@ CTR_CODIGOS = {
     "P10": ("Planilha sem cronograma com saldo a medir", "Confirma na base o risco do A1", "Importação"),
     "P11": ("Parcelas em dobro na CNF (mesma parcela, competência e valor 2x)",
             "Σ CNF e a medição saem em dobro", "Importação (apagar o cronograma repetido)"),
+    "P13": ("Planilha com saldo, sem cronograma, mas já paga no legado",
+            "Saldo aberto indevido: o legado pago cobre o valor original", "Importação (zerar o saldo ou não importar)"),
     "P12": ("Competência da CNF 1 mês antes da do JSON (mesmos valores)",
             "Fatura cai na competência anterior à combinada", "Definir convenção: Importação ou Protheus"),
 }
@@ -8934,23 +8936,52 @@ def _ctr_por_comp(parcelas, unicas=False, desloca=0):
 def _ctr_cronograma(pe, pp):
     """Compara cronograma JSON × CNF de uma planilha.
     → (classe, em_dobro, {comp: valor da CNF ajustada}) — classe ∈ igual |
-    deslocada | diferente | sem; a CNF ajustada tira as parcelas em dobro e,
-    se a planilha está deslocada, move a competência +1 mês."""
+    deslocada | diferente | sem. Com mais de um CNF_NUMERO na planilha
+    (cronograma em dobro) a comparação usa só o cronograma que bate com o
+    JSON (ou o de menor número); sem CNF_NUMERO (coleta antiga) tira as
+    parcelas repetidas. Se a planilha está deslocada, a CNF ajustada move a
+    competência +1 mês."""
     a = _ctr_por_comp(pe)
-    b = _ctr_por_comp(pp, unicas=True)
-    bruto = sum(1 for x in pp or [] if _ctr_mes(x.get("competencia")) is not None)
-    unicas = len({(str(x.get("parcela") or "").strip(), _ctr_mes(x.get("competencia")), round(x.get("valor") or 0, 2))
-                  for x in pp or [] if _ctr_mes(x.get("competencia")) is not None})
-    dobro = bruto > unicas
     igual = lambda x, y: set(x) == set(y) and all(abs(x[c] - y[c]) <= CTR_TOL for c in x)
-    if not a and not b:
-        return "sem", dobro, b
-    if igual(a, b):
-        return "igual", dobro, b
-    sh = _ctr_por_comp(pp, unicas=True, desloca=1)
-    if igual(a, sh):
-        return "deslocada", dobro, sh
-    return "diferente", dobro, b
+    grupos = {}
+    for x in pp or []:
+        grupos.setdefault(str(x.get("cronograma") or "").strip(), []).append(x)
+    if len(grupos) > 1 or (grupos and "" not in grupos):
+        dobro = len(grupos) > 1
+        cands = [grupos[k] for k in sorted(grupos)]
+    else:
+        lista = grupos.get("", [])
+        bruto = sum(1 for x in lista if _ctr_mes(x.get("competencia")) is not None)
+        unicas = len({(str(x.get("parcela") or "").strip(), _ctr_mes(x.get("competencia")), round(x.get("valor") or 0, 2))
+                      for x in lista if _ctr_mes(x.get("competencia")) is not None})
+        dobro = bruto > unicas
+        cands = [lista]
+    melhor = None
+    for g in cands:
+        b = _ctr_por_comp(g, unicas=True)
+        if not a and not b:
+            r = ("sem", dobro, b)
+        elif igual(a, b):
+            r = ("igual", dobro, b)
+        elif igual(a, _ctr_por_comp(g, unicas=True, desloca=1)):
+            r = ("deslocada", dobro, _ctr_por_comp(g, unicas=True, desloca=1))
+        else:
+            r = ("diferente", dobro, b)
+        if melhor is None or (melhor[0] == "diferente" and r[0] != "diferente"):
+            melhor = r
+    return melhor or ("sem" if not a else "diferente", dobro, {})
+
+
+def _ctr_cronogramas(pp):
+    """Parcelas da base → [{numero, n, soma, realizado}] por CNF_NUMERO."""
+    g = {}
+    for x in pp or []:
+        k = str(x.get("cronograma") or "").strip() or "—"
+        c = g.setdefault(k, {"numero": k, "n": 0, "soma": 0.0, "realizado": 0.0})
+        c["n"] += 1
+        c["soma"] = round(c["soma"] + (x.get("valor") or 0), 2)
+        c["realizado"] = round(c["realizado"] + (x.get("realizado") or 0), 2)
+    return [g[k] for k in sorted(g)]
 
 
 def _ctr_comparar(customer, amb):
@@ -9001,6 +9032,8 @@ def _ctr_comparar(customer, amb):
                         pd.append("P09")
                     if not p["n_parcelas"] and (f(p["cna_saldo"]) or 0) > CTR_TOL:
                         pd.append("P10")
+                        if (f(e["soma_legado"]) or 0) >= (f(e["valor_original"]) or 0) - CTR_TOL:
+                            pd.append("P13")
             linhas.append({
                 "contrato": e["contrato"], "chave": chave, "seq": e["seq"], "tipo": e["tipo_venda"],
                 "cliente": f"{e['cliente']}/{e['loja']}", "cliente_ctr": f"{e['cliente_ctr']}/{e['loja_ctr']}",
@@ -9020,7 +9053,8 @@ def _ctr_comparar(customer, amb):
                     "cnpj": p["cnpj"], "cna_vltot": f(p["cna_vltot"]), "cna_saldo": f(p["cna_saldo"]),
                     "soma_cnb": f(p["soma_cnb"]), "n_parcelas": p["n_parcelas"],
                     "soma_parcelas": f(p["soma_parcelas"]),
-                    "cronograma": cls, "em_dobro": dobro},
+                    "cronograma": cls, "em_dobro": dobro,
+                    "cronogramas": _ctr_cronogramas(p["parcelas"])},
             })
         for p in sobra:
             linhas.append({"contrato": p["contrato"], "chave": chave, "seq": None, "tipo": None,
