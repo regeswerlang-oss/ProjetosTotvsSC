@@ -73,3 +73,22 @@ e abre o detalhe por cliente ao clicar no mês. O CSV da vista sai por competên
 
 Novos códigos: **P11** parcelas em dobro na CNF; **P12** competência da CNF um mês antes da do JSON.
 O SELECT passa a trazer `CNF_NUMERO AS CRONOGRAMA` para identificar o cronograma repetido.
+
+## Cronogramas por planilha (17/12/2026)
+
+A coleta traz `CNF_NUMERO`; cada planilha da base mostra a quantidade de cronogramas e o Σ de
+cada um (`p.cronogramas`). A comparação com o JSON usa um cronograma por planilha (o que bate,
+ou o de menor número); os demais aparecem como repetição (P11). Vista Planilhas: colunas
+"Cronog." e "Σ por cronograma"; detalhe com uma coluna por cronograma. Vista Por cliente:
+planilhas sem/2 cronogramas, Σ CNF de 1 cronograma × JSON, Σ CNF de todos. Novo **P13**: planilha
+sem cronograma, com saldo, cujo legado pago cobre o valor original (saldo deveria ser zero).
+
+## Número completo do contrato (17/12/2026)
+
+A base tem contratos com os mesmos dígitos e nomes diferentes (0058/2022 e 0058-IMP/2022;
+0580-IMP/2024 com a planilha 1 e 0580/2024 com a planilha 2). A coleta passa a agrupar pelo
+número completo (PK `coleta_id, filial, contrato, planilha`); antes, planilhas de mesmo número
+nos dois contratos eram somadas numa só, e os cronogramas dos dois pareciam duplicados.
+O casamento com o JSON continua pelos dígitos, planilha a planilha; entre candidatos de mesmo
+número vence o de CNB igual ao JSON e, depois, o de número igual ao do JSON. A planilha que
+sobra entra como P03, com o número do contrato da base.

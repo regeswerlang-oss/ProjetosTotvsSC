@@ -14274,13 +14274,14 @@ function renderContratos() {
   const comDivB = L.filter(l => (l.div_base || []).length).length;
   const sJ = soma(L, l => l.soma_parcelas), sP = soma(L, l => l.p?.soma_parcelas);
   const kpi = (rot, v, sub = '', cls = '') => `<div class="rounded-lg border border-slate-200 p-3 ${cls}"><div class="text-[11px] uppercase tracking-wide text-slate-500">${rot}</div><div class="text-xl font-semibold tabular-nums">${v}</div><div class="text-xs text-slate-400">${sub}</div></div>`;
+  const s1 = L.filter(l => l.seq).reduce((t, l) => t + (ctrCron1(l) || 0), 0);
   const kpis = `<div class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
       ${kpi('Contratos no JSON', fmtNum(nCtr), `${L.filter(l => l.seq).length} planilhas`)}
       ${kpi('Encontrados na base', col ? fmtNum(achados) : '—', col ? `${nCtr - achados} faltando` : 'sem leitura')}
       ${kpi('Planilhas · erro no JSON', fmtNum(comDivJ), 'códigos A*', 'bg-amber-50/40')}
       ${kpi('Planilhas · base ≠ JSON', col ? fmtNum(comDivB) : '—', 'códigos P*', 'bg-rose-50/40')}
       ${kpi('Saldo a faturar · JSON', ctrV(sJ), 'Σ cronograma')}
-      ${kpi('Saldo a faturar · base', col ? ctrV(sP) : '—', col ? `dif. ${ctrV(sP - sJ)}` : 'Σ CNF')}
+      ${kpi('Saldo a faturar · base', col ? ctrV(s1) : '—', col ? `1 cronograma/planilha · dif. ${ctrV(s1 - sJ)} · todos ${ctrV(sP)}` : 'Σ CNF')}
     </div>`;
 
   const cont = {};
@@ -14315,13 +14316,23 @@ function renderContratos() {
   box.innerHTML = aviso + erro + cab + kpis + chips + legenda + barra + corpo;
 }
 
+// Cronogramas (CNF_NUMERO) da planilha na base: o 1º é o que fica; os demais são repetição da importação.
+const ctrCrons = l => l.p?.cronogramas || [];
+const ctrCron1 = l => { const c = ctrCrons(l); return c.length ? c[0].soma : (l.p ? 0 : null); };
+function ctrCronCel(l) {
+  const c = ctrCrons(l); if (!l.p) return '—';
+  if (!c.length) return '<span class="text-slate-400">0</span>';
+  const tip = c.map(x => `${x.numero}: ${x.n} parc. · ${ctrV(x.soma)}${x.realizado ? ' · medido ' + ctrV(x.realizado) : ''}`).join('\n');
+  return `<span title="${escapeHtml(tip)}" class="${c.length > 1 ? 'px-1.5 rounded bg-amber-100 text-amber-800 font-semibold' : ''}">${c.length}</span>`;
+}
+
 function ctrVistaPlanilhas(F, d, cod) {
   const col = !!d.coleta;
   const th = 'px-2 py-1.5 text-left font-medium text-slate-500 whitespace-nowrap';
   const rows = F.slice(0, ctr.limite).map(l => {
     const id = `${l.chave}-${l.seq ?? 'x' + (l.p?.planilha || '')}`;
     const nome = l.p?.nome || d.nomes?.[l.cliente] || '';
-    const dif = col && l.seq ? ctrDif(l.soma_parcelas, l.p?.soma_parcelas ?? 0) : null;
+    const dif = col && l.seq ? ctrDif(l.soma_parcelas, ctrCron1(l) ?? 0) : null;
     const aberto = ctr.aberto === id;
     return `<tr data-ctr-linha="${id}" data-chave="${l.chave}" data-seq="${l.seq ?? ''}" class="border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${aberto ? 'bg-sky-50/50' : ''}">
       <td class="px-2 py-1.5 whitespace-nowrap font-medium">${escapeHtml(l.contrato)}<span class="text-slate-400"> · ${l.seq ?? '—'}</span></td>
@@ -14332,10 +14343,10 @@ function ctrVistaPlanilhas(F, d, cod) {
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.soma_parcelas)}</td>
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.valor_mensal)}</td>
       <td class="px-2 py-1.5 text-xs whitespace-nowrap">${escapeHtml(l.prim_comp || '')}${l.ult_comp ? ' → ' + escapeHtml(l.ult_comp) : ''}</td>
-      ${col ? `<td class="px-2 py-1.5 text-xs border-l border-slate-200">${l.p ? escapeHtml(l.p.planilha) + (l.p.situacao ? ` · sit ${escapeHtml(l.p.situacao)}` : '') : '<span class="text-rose-600">não achou</span>'}</td>
+      ${col ? `<td class="px-2 py-1.5 text-xs border-l border-slate-200">${l.p ? (l.p.contrato && l.p.contrato.trim() !== (l.contrato || '').trim() ? `<div class="text-amber-700" title="Na base o contrato tem outro número">${escapeHtml(l.p.contrato)}</div>` : '') + escapeHtml(l.p.planilha) + (l.p.situacao ? ` · sit ${escapeHtml(l.p.situacao)}` : '') : '<span class="text-rose-600">não achou</span>'}</td>
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.p?.soma_cnb)}</td>
-      <td class="px-2 py-1.5 text-right tabular-nums">${l.p?.n_parcelas ?? '—'}</td>
-      <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.p?.soma_parcelas)}</td>
+      <td class="px-2 py-1.5 text-center tabular-nums">${ctrCronCel(l)}</td>
+      <td class="px-2 py-1.5 text-right tabular-nums text-xs">${ctrCrons(l).map(x => `<div title="cronograma ${escapeHtml(x.numero)} · ${x.n} parcelas">${ctrCrons(l).length > 1 ? `<span class="text-slate-400">${escapeHtml(x.numero)}</span> ` : ''}${ctrV(x.soma)}</div>`).join('') || '—'}</td>
       <td class="px-2 py-1.5 text-right tabular-nums ${dif ? 'text-rose-700 font-semibold' : 'text-slate-400'}">${dif === null ? '—' : ctrV(dif)}</td>` : ''}
       <td class="px-2 py-1.5"><div class="flex flex-wrap gap-1">${ctrCods(l).map(c => ctrChip(c, undefined, cod)).join('')}</div></td>
     </tr>${aberto ? `<tr><td colspan="${col ? 14 : 9}" class="px-3 py-3 bg-slate-50">${ctrDetalhe(l, id)}</td></tr>` : ''}`;
@@ -14347,7 +14358,7 @@ function ctrVistaPlanilhas(F, d, cod) {
       <th class="${th}">Contrato · plan.</th><th class="${th}">Tipo</th><th class="${th}">Cliente</th>
       <th class="${th} text-right">JSON itens</th><th class="${th} text-right">Parc.</th><th class="${th} text-right">Σ cronograma</th>
       <th class="${th} text-right">Mensal</th><th class="${th}">Competências</th>
-      ${col ? `<th class="${th} border-l border-slate-200">Base · plan.</th><th class="${th} text-right">CNB</th><th class="${th} text-right">Parc.</th><th class="${th} text-right">Σ CNF</th><th class="${th} text-right">Dif.</th>` : ''}
+      ${col ? `<th class="${th} border-l border-slate-200">Base · plan.</th><th class="${th} text-right">CNB</th><th class="${th} text-center" title="Quantidade de cronogramas (CNF_NUMERO) na planilha">Cronog.</th><th class="${th} text-right">Σ por cronograma</th><th class="${th} text-right" title="1º cronograma − Σ cronograma JSON">Dif.</th>` : ''}
       <th class="${th}">Códigos</th></tr></thead><tbody>${rows || `<tr><td colspan="14" class="px-3 py-6 text-center text-slate-400">Nada neste filtro.</td></tr>`}</tbody></table></div>${mais}`;
 }
 
@@ -14355,23 +14366,29 @@ function ctrDetalhe(l, id) {
   const det = ctr.det[id];
   if (!det) return '<div class="text-slate-400 text-sm">Carregando parcelas…</div>';
   if (det.erro) return `<div class="text-rose-700 text-sm">${escapeHtml(det.erro)}</div>`;
-  const a = {}, b = {};
+  const a = {}, crs = {};
   (det.esperado || []).forEach(x => { (a[x.competencia] = a[x.competencia] || []).push(x); });
-  (det.protheus || []).forEach(x => { (b[x.competencia] = b[x.competencia] || []).push(x); });
+  (det.protheus || []).forEach(x => { const n = x.cronograma || '—'; const g = crs[n] || (crs[n] = {}); (g[x.competencia] = g[x.competencia] || []).push(x); });
+  const nums = Object.keys(crs).sort();
   const k = c => { const m = /^(\d{1,2})\/(\d{4})$/.exec(c || ''); return m ? +m[2] * 12 + +m[1] : 0; };
-  const comps = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort((x, y) => k(x) - k(y));
+  const comps = [...new Set([...Object.keys(a), ...nums.flatMap(n => Object.keys(crs[n]))])].sort((x, y) => k(x) - k(y));
   const s = arr => (arr || []).reduce((t, x) => t + (x.valor || 0), 0);
   const fd = v => /^\d{8}$/.test(v || '') ? `${v.slice(6)}/${v.slice(4, 6)}/${v.slice(0, 4)}` : (v || '');
   const linhas = comps.map(c => {
-    const va = a[c] ? s(a[c]) : null, vb = b[c] ? s(b[c]) : null;
+    const va = a[c] ? s(a[c]) : null;
+    const b0 = nums.length ? crs[nums[0]][c] : null; const vb = b0 ? s(b0) : null;
     const ruim = va === null || vb === null || Math.abs(va - vb) > 0.05 || (a[c]?.length > 1);
     return `<tr class="${ruim && det.protheus?.length ? 'bg-rose-50' : ''}"><td class="px-2 py-0.5">${escapeHtml(c)}${a[c]?.length > 1 ? ' <span class="text-amber-700">×' + a[c].length + '</span>' : ''}</td>
       <td class="px-2 py-0.5 text-xs text-slate-500">${fd(a[c]?.[0]?.dataMedicao)}</td><td class="px-2 py-0.5 text-right tabular-nums">${ctrV(va)}</td>
-      <td class="px-2 py-0.5 text-xs text-slate-500 border-l border-slate-200">${escapeHtml(b[c]?.[0]?.parcela || '')} ${fd(b[c]?.[0]?.dataMedicao)}</td><td class="px-2 py-0.5 text-right tabular-nums">${ctrV(vb)}</td>
-      <td class="px-2 py-0.5 text-right tabular-nums">${ctrV(b[c]?.[0]?.realizado)}</td></tr>`;
+      ${nums.map(n => { const g = crs[n][c]; return `<td class="px-2 py-0.5 text-xs text-slate-500 border-l border-slate-200">${escapeHtml((g || []).map(x => x.parcela).join(','))} ${fd(g?.[0]?.dataMedicao)}</td>
+        <td class="px-2 py-0.5 text-right tabular-nums">${g ? ctrV(s(g)) : '—'}</td><td class="px-2 py-0.5 text-right tabular-nums text-slate-500">${g ? ctrV(g.reduce((t, x) => t + (x.realizado || 0), 0)) : ''}</td>`; }).join('')}</tr>`;
   }).join('');
-  const resumo = `<div class="text-xs text-slate-600 mb-2">Legado pago: <b>${l.n_legado ?? 0}</b> parcelas, Σ ${ctrV(l.soma_legado)} · último faturado <b>${escapeHtml(l.ult_leg_ref || '—')}</b> ${ctrV(l.ult_leg_valor)} · convenção ${escapeHtml(l.convencao || '—')} · vigência ${escapeHtml(l.inicio || '')} + ${l.vigencia ?? '—'} meses · vendedor ${escapeHtml(l.vendedor || '—')}</div>`;
-  return resumo + (comps.length ? `<table class="text-sm"><thead><tr class="text-xs text-slate-500"><th class="px-2 text-left">Competência</th><th class="px-2 text-left">Medição (JSON)</th><th class="px-2 text-right">Valor JSON</th><th class="px-2 text-left border-l border-slate-200">Parcela · medição (base)</th><th class="px-2 text-right">Valor base</th><th class="px-2 text-right">Realizado</th></tr></thead><tbody>${linhas}</tbody></table>`
+  const tot = `<tr class="border-t border-slate-300 font-semibold"><td class="px-2 py-0.5">Total</td><td></td><td class="px-2 py-0.5 text-right tabular-nums">${ctrV(s(det.esperado))}</td>
+    ${nums.map(n => { const v = Object.values(crs[n]).flat(); return `<td class="border-l border-slate-200"></td><td class="px-2 py-0.5 text-right tabular-nums">${ctrV(s(v))}</td><td class="px-2 py-0.5 text-right tabular-nums text-slate-500">${ctrV(v.reduce((t, x) => t + (x.realizado || 0), 0))}</td>`; }).join('')}</tr>`;
+  const aviso = nums.length > 1 ? `<div class="text-xs mb-2 px-2 py-1 rounded bg-amber-50 text-amber-900">⚠ ${nums.length} cronogramas nesta planilha (${nums.map(escapeHtml).join(', ')}). O 1º é usado na comparação; os demais duplicam o previsto.</div>` : '';
+  const resumo = `<div class="text-xs text-slate-600 mb-2">Legado pago: <b>${l.n_legado ?? 0}</b> parcelas, Σ ${ctrV(l.soma_legado)} · valor original ${ctrV(l.valor_original)} · último faturado <b>${escapeHtml(l.ult_leg_ref || '—')}</b> ${ctrV(l.ult_leg_valor)} · convenção ${escapeHtml(l.convencao || '—')} · vigência ${escapeHtml(l.inicio || '')} + ${l.vigencia ?? '—'} meses · vendedor ${escapeHtml(l.vendedor || '—')}</div>`;
+  return resumo + aviso + (comps.length ? `<table class="text-sm"><thead><tr class="text-xs text-slate-500"><th class="px-2 text-left">Competência</th><th class="px-2 text-left">Medição (JSON)</th><th class="px-2 text-right">Valor JSON</th>
+    ${nums.map(n => `<th class="px-2 text-left border-l border-slate-200">Cronograma ${escapeHtml(n)} · parc.</th><th class="px-2 text-right">Previsto</th><th class="px-2 text-right">Realizado</th>`).join('')}</tr></thead><tbody>${linhas}${tot}</tbody></table>`
     : '<div class="text-sm text-slate-500">Planilha sem cronograma nos dois lados.</div>');
 }
 
@@ -14388,11 +14405,13 @@ async function abreDetalheContratos(tr) {
 function ctrAgrupaClientes(F, d) {
   const g = {};
   F.forEach(l => {
-    const c = g[l.cliente] || (g[l.cliente] = { cliente: l.cliente, nome: '', ctr: new Set(), pl: 0, sj: 0, sp: 0, mj: 0, legado: 0, semcr: 0, div: {} });
+    const c = g[l.cliente] || (g[l.cliente] = { cliente: l.cliente, nome: '', ctr: new Set(), pl: 0, sj: 0, sp: 0, s1: 0, c0: 0, c2: 0, pago: 0, mj: 0, legado: 0, semcr: 0, div: {} });
     c.nome = c.nome || l.p?.nome || d.nomes?.[l.cliente] || '';
     c.ctr.add(l.chave); c.pl++;
     c.sj += l.soma_parcelas || 0; c.sp += l.p?.soma_parcelas || 0; c.mj += l.valor_mensal || 0;
     c.legado += l.ult_leg_valor || 0; if (!l.n_parcelas) c.semcr += l.valor_itens || 0;
+    c.s1 += ctrCron1(l) || 0; if (l.p) { const n = ctrCrons(l).length; if (!n) c.c0++; if (n > 1) c.c2++; }
+    if ((l.div_base || []).includes('P13')) c.pago += l.valor_itens || 0;
     ctrCodsReais(l).forEach(x => { c.div[x] = (c.div[x] || 0) + 1; });
   });
   return Object.values(g).sort((a, b) => b.sj - a.sj);
@@ -14407,14 +14426,16 @@ function ctrVistaClientes(F, d) {
       <td class="px-2 py-1.5 text-right tabular-nums">${c.ctr.size}</td><td class="px-2 py-1.5 text-right tabular-nums">${c.pl}</td>
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.legado)}</td><td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.mj)}</td>
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.sj)}</td>
-      ${col ? `<td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.sp)}</td><td class="px-2 py-1.5 text-right tabular-nums ${Math.abs(c.sp - c.sj) > 0.05 ? 'text-rose-700 font-semibold' : 'text-slate-400'}">${ctrV(c.sp - c.sj)}</td>` : ''}
-      <td class="px-2 py-1.5 text-right tabular-nums">${c.semcr ? ctrV(c.semcr) : '—'}</td>
+      ${col ? `<td class="px-2 py-1.5 text-center tabular-nums text-xs">${c.c0 ? `<span title="planilhas sem cronograma">${c.c0}×0</span> ` : ''}${c.c2 ? `<span class="px-1 rounded bg-amber-100 text-amber-800" title="planilhas com 2+ cronogramas">${c.c2}×2</span>` : ''}${!c.c0 && !c.c2 ? '1' : ''}</td>
+        <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(c.s1)}</td><td class="px-2 py-1.5 text-right tabular-nums ${Math.abs(c.s1 - c.sj) > 0.05 ? 'text-rose-700 font-semibold' : 'text-slate-400'}">${ctrV(c.s1 - c.sj)}</td>
+        <td class="px-2 py-1.5 text-right tabular-nums ${Math.abs(c.sp - c.s1) > 0.05 ? 'text-amber-700' : 'text-slate-400'}">${ctrV(c.sp)}</td>` : ''}
+      <td class="px-2 py-1.5 text-right tabular-nums">${c.semcr ? ctrV(c.semcr) : '—'}${c.pago ? `<div class="text-xs text-sky-700" title="sem cronograma, mas o legado pago cobre o valor original (P13)">já pago ${ctrV(c.pago)}</div>` : ''}</td>
       <td class="px-2 py-1.5 text-xs">${Object.entries(c.div).sort().map(([k, v]) => `${k}(${v})`).join(' ')}</td></tr>`).join('');
   return `<div class="text-xs text-slate-500 mb-1">${G.length} cliente(s) de faturamento no filtro atual.</div>
     <div class="overflow-x-auto border border-slate-200 rounded-lg"><table class="w-full text-sm"><thead class="bg-slate-50"><tr>
     <th class="${th}">Cliente/loja</th><th class="${th} text-right">Contratos</th><th class="${th} text-right">Planilhas</th>
     <th class="${th} text-right">Último mensal legado</th><th class="${th} text-right">Mensal novo</th><th class="${th} text-right">Σ cronograma JSON</th>
-    ${col ? `<th class="${th} text-right">Σ CNF base</th><th class="${th} text-right">Dif.</th>` : ''}
+    ${col ? `<th class="${th} text-center" title="planilhas por quantidade de cronogramas">Cronog.</th><th class="${th} text-right">Σ CNF 1 cronograma</th><th class="${th} text-right">Dif.</th><th class="${th} text-right">Σ CNF todos</th>` : ''}
     <th class="${th} text-right">Sem cronograma</th><th class="${th}">Divergências</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
@@ -14577,18 +14598,18 @@ function exportaCsvContratos() {
     ctrAgrupaComp(F, d).forEach(m => Object.values(m.cli).sort((x, y) => y.j - x.j).forEach(c =>
       linhas.push([m.comp, c.cliente, c.nome, c.ctr.size, n(c.j.toFixed(2)), n(c.b.toFixed(2)), n(c.a.toFixed(2)), n((c.a - c.j).toFixed(2))])));
   } else if (ctr.vista === 'clientes') {
-    linhas = [['cliente', 'nome', 'contratos', 'planilhas', 'ultimo_mensal_legado', 'mensal_novo', 'soma_cronograma_json', 'soma_cnf_base', 'dif', 'sem_cronograma', 'divergencias'],
+    linhas = [['cliente', 'nome', 'contratos', 'planilhas', 'ultimo_mensal_legado', 'mensal_novo', 'soma_cronograma_json', 'soma_cnf_todos_cronogramas', 'dif_todos', 'sem_cronograma', 'divergencias', 'pl_sem_cronograma', 'pl_2_cronogramas', 'soma_cnf_1_cronograma', 'dif_1_cronograma', 'ja_pago_legado'],
       ...ctrAgrupaClientes(F, d).map(c => [c.cliente, c.nome, c.ctr.size, c.pl, n(c.legado.toFixed(2)), n(c.mj.toFixed(2)), n(c.sj.toFixed(2)),
         d.coleta ? n(c.sp.toFixed(2)) : '', d.coleta ? n((c.sp - c.sj).toFixed(2)) : '', n(c.semcr.toFixed(2)),
-        Object.entries(c.div).map(([k, v]) => `${k}(${v})`).join(' ')])];
+        Object.entries(c.div).map(([k, v]) => `${k}(${v})`).join(' '), c.c0, c.c2, n(c.s1.toFixed(2)), n((c.s1 - c.sj).toFixed(2)), n(c.pago.toFixed(2))])];
   } else {
     linhas = [['contrato', 'planilha_json', 'tipo', 'cliente', 'nome', 'valor_itens', 'n_parcelas', 'soma_cronograma', 'valor_mensal', 'prim_comp', 'ult_comp',
-      'ult_leg_ref', 'ult_leg_valor', 'convencao', 'planilha_base', 'situacao', 'soma_cnb', 'n_parcelas_base', 'soma_cnf', 'dif', 'div_json', 'div_base'],
+      'ult_leg_ref', 'ult_leg_valor', 'convencao', 'planilha_base', 'situacao', 'soma_cnb', 'n_parcelas_base', 'soma_cnf', 'dif', 'div_json', 'div_base', 'qtd_cronogramas', 'cronogramas_numero_parcelas_soma'],
       ...F.map(l => [l.contrato, l.seq ?? '', CTR_TIPOS[l.tipo] || l.tipo || '', l.cliente, l.p?.nome || d.nomes?.[l.cliente] || '',
         n(l.valor_itens), l.n_parcelas ?? '', n(l.soma_parcelas), n(l.valor_mensal), l.prim_comp || '', l.ult_comp || '',
         l.ult_leg_ref || '', n(l.ult_leg_valor), l.convencao || '', l.p?.planilha || '', l.p?.situacao || '', n(l.p?.soma_cnb),
         l.p?.n_parcelas ?? '', n(l.p?.soma_parcelas), d.coleta && l.seq ? n(ctrDif(l.soma_parcelas, l.p?.soma_parcelas ?? 0)) : '',
-        (l.div_json || []).join(' '), (l.div_base || []).join(' ')])];
+        (l.div_json || []).join(' '), (l.div_base || []).join(' '), ctrCrons(l).length, ctrCrons(l).map(x => `${x.numero}:${x.n}:${x.soma.toFixed(2)}`).join(' | ')])];
   }
   const blob = new Blob(['﻿' + linhas.map(r => r.map(esc).join(';')).join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');

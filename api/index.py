@@ -8637,6 +8637,8 @@ CTR_CODIGOS = {
     "P10": ("Planilha sem cronograma com saldo a medir", "Confirma na base o risco do A1", "Importação"),
     "P11": ("Parcelas em dobro na CNF (mesma parcela, competência e valor 2x)",
             "Σ CNF e a medição saem em dobro", "Importação (apagar o cronograma repetido)"),
+    "P13": ("Planilha com saldo, sem cronograma, mas já paga no legado",
+            "Saldo aberto indevido: o legado pago cobre o valor original", "Importação (zerar o saldo ou não importar)"),
     "P12": ("Competência da CNF 1 mês antes da do JSON (mesmos valores)",
             "Fatura cai na competência anterior à combinada", "Definir convenção: Importação ou Protheus"),
 }
@@ -8808,7 +8810,9 @@ def _ctr_parse_protheus(linhas):
         chave = _ctr_chave(r.get("CONTRATO"))
         if not chave:
             continue
-        k = (r.get("FILIAL") or "", chave, r.get("PLANILHA") or "")
+        # Chave pelo número COMPLETO: a base pode ter 0058/2022 e 0058-IMP/2022
+        # ao mesmo tempo (mesmos dígitos, contratos diferentes).
+        k = (r.get("FILIAL") or "", (r.get("CONTRATO") or "").strip(), r.get("PLANILHA") or "")
         if k not in pl:
             pl[k] = {"filial": k[0], "contrato": r.get("CONTRATO"), "contrato_chave": chave,
                      "revisao": r.get("REVISAO"), "situacao": r.get("SITUACAO"),
@@ -8887,13 +8891,21 @@ def _ctr_coleta(customer, amb):
 
 def _ctr_par_planilhas(esp, prot):
     """Casa planilhas do JSON (seq 1..n) com as da base (CNA_NUMERO) de UM
-    contrato: primeiro por número (000001 = seq 1), o resto por posição."""
-    prot = sorted(prot, key=lambda p: p["planilha"])
+    contrato: primeiro por número (000001 = seq 1), o resto por posição.
+    A base pode trazer o mesmo número em contratos de nome diferente
+    (0058/2022 e 0058-IMP/2022, ou o contrato dividido entre os dois):
+    entre os candidatos vence o de CNB igual ao valor dos itens do JSON e,
+    depois, o de número igual ao do contrato do JSON."""
+    prot = sorted(prot, key=lambda p: (p["planilha"], p.get("contrato") or ""))
     livres = list(prot)
     par = {}
     for e in esp:
-        m = next((p for p in livres if (_ctr_num(p["planilha"]) or -1) == e["seq"]), None)
-        if m:
+        cands = [p for p in livres if (_ctr_num(p["planilha"]) or -1) == e["seq"]]
+        if cands:
+            v = float(e.get("valor_itens") or 0)
+            alvo = (e.get("contrato") or "").strip()
+            m = min(cands, key=lambda p: (abs(float(p.get("soma_cnb") or 0) - v) > CTR_TOL,
+                                          (p.get("contrato") or "").strip() != alvo))
             par[e["seq"]] = m; livres.remove(m)
     for e in esp:
         if e["seq"] not in par and livres:
@@ -8934,23 +8946,52 @@ def _ctr_por_comp(parcelas, unicas=False, desloca=0):
 def _ctr_cronograma(pe, pp):
     """Compara cronograma JSON × CNF de uma planilha.
     → (classe, em_dobro, {comp: valor da CNF ajustada}) — classe ∈ igual |
-    deslocada | diferente | sem; a CNF ajustada tira as parcelas em dobro e,
-    se a planilha está deslocada, move a competência +1 mês."""
+    deslocada | diferente | sem. Com mais de um CNF_NUMERO na planilha
+    (cronograma em dobro) a comparação usa só o cronograma que bate com o
+    JSON (ou o de menor número); sem CNF_NUMERO (coleta antiga) tira as
+    parcelas repetidas. Se a planilha está deslocada, a CNF ajustada move a
+    competência +1 mês."""
     a = _ctr_por_comp(pe)
-    b = _ctr_por_comp(pp, unicas=True)
-    bruto = sum(1 for x in pp or [] if _ctr_mes(x.get("competencia")) is not None)
-    unicas = len({(str(x.get("parcela") or "").strip(), _ctr_mes(x.get("competencia")), round(x.get("valor") or 0, 2))
-                  for x in pp or [] if _ctr_mes(x.get("competencia")) is not None})
-    dobro = bruto > unicas
     igual = lambda x, y: set(x) == set(y) and all(abs(x[c] - y[c]) <= CTR_TOL for c in x)
-    if not a and not b:
-        return "sem", dobro, b
-    if igual(a, b):
-        return "igual", dobro, b
-    sh = _ctr_por_comp(pp, unicas=True, desloca=1)
-    if igual(a, sh):
-        return "deslocada", dobro, sh
-    return "diferente", dobro, b
+    grupos = {}
+    for x in pp or []:
+        grupos.setdefault(str(x.get("cronograma") or "").strip(), []).append(x)
+    if len(grupos) > 1 or (grupos and "" not in grupos):
+        dobro = len(grupos) > 1
+        cands = [grupos[k] for k in sorted(grupos)]
+    else:
+        lista = grupos.get("", [])
+        bruto = sum(1 for x in lista if _ctr_mes(x.get("competencia")) is not None)
+        unicas = len({(str(x.get("parcela") or "").strip(), _ctr_mes(x.get("competencia")), round(x.get("valor") or 0, 2))
+                      for x in lista if _ctr_mes(x.get("competencia")) is not None})
+        dobro = bruto > unicas
+        cands = [lista]
+    melhor = None
+    for g in cands:
+        b = _ctr_por_comp(g, unicas=True)
+        if not a and not b:
+            r = ("sem", dobro, b)
+        elif igual(a, b):
+            r = ("igual", dobro, b)
+        elif igual(a, _ctr_por_comp(g, unicas=True, desloca=1)):
+            r = ("deslocada", dobro, _ctr_por_comp(g, unicas=True, desloca=1))
+        else:
+            r = ("diferente", dobro, b)
+        if melhor is None or (melhor[0] == "diferente" and r[0] != "diferente"):
+            melhor = r
+    return melhor or ("sem" if not a else "diferente", dobro, {})
+
+
+def _ctr_cronogramas(pp):
+    """Parcelas da base → [{numero, n, soma, realizado}] por CNF_NUMERO."""
+    g = {}
+    for x in pp or []:
+        k = str(x.get("cronograma") or "").strip() or "—"
+        c = g.setdefault(k, {"numero": k, "n": 0, "soma": 0.0, "realizado": 0.0})
+        c["n"] += 1
+        c["soma"] = round(c["soma"] + (x.get("valor") or 0), 2)
+        c["realizado"] = round(c["realizado"] + (x.get("realizado") or 0), 2)
+    return [g[k] for k in sorted(g)]
 
 
 def _ctr_comparar(customer, amb):
@@ -9001,6 +9042,8 @@ def _ctr_comparar(customer, amb):
                         pd.append("P09")
                     if not p["n_parcelas"] and (f(p["cna_saldo"]) or 0) > CTR_TOL:
                         pd.append("P10")
+                        if (f(e["soma_legado"]) or 0) >= (f(e["valor_original"]) or 0) - CTR_TOL:
+                            pd.append("P13")
             linhas.append({
                 "contrato": e["contrato"], "chave": chave, "seq": e["seq"], "tipo": e["tipo_venda"],
                 "cliente": f"{e['cliente']}/{e['loja']}", "cliente_ctr": f"{e['cliente_ctr']}/{e['loja_ctr']}",
@@ -9014,13 +9057,14 @@ def _ctr_comparar(customer, amb):
                 "ult_comp": e["ult_comp"], "convencao": e["convencao"],
                 "div_json": list(e["divergencias"] or []), "div_base": pd,
                 "p": None if not p else {
-                    "planilha": p["planilha"], "filial": p["filial"], "revisao": p["revisao"],
+                    "contrato": p["contrato"], "planilha": p["planilha"], "filial": p["filial"], "revisao": p["revisao"],
                     "situacao": p["situacao"], "tipo_ctr": p["tipo_ctr"],
                     "cliente": f"{p['cliente']}/{p['loja']}", "nome": p["nome_cliente"],
                     "cnpj": p["cnpj"], "cna_vltot": f(p["cna_vltot"]), "cna_saldo": f(p["cna_saldo"]),
                     "soma_cnb": f(p["soma_cnb"]), "n_parcelas": p["n_parcelas"],
                     "soma_parcelas": f(p["soma_parcelas"]),
-                    "cronograma": cls, "em_dobro": dobro},
+                    "cronograma": cls, "em_dobro": dobro,
+                    "cronogramas": _ctr_cronogramas(p["parcelas"])},
             })
         for p in sobra:
             linhas.append({"contrato": p["contrato"], "chave": chave, "seq": None, "tipo": None,
@@ -9032,7 +9076,7 @@ def _ctr_comparar(customer, amb):
                                  "soma_parcelas": f(p["soma_parcelas"])}})
     # Contratos da base que não estão no JSON não entram: a base tem outros
     # contratos legítimos. A conta deles vai no resumo.
-    fora = len(set(pp_por) - set(pe_por))
+    fora = len({(p["contrato"] or "").strip() for c in set(pp_por) - set(pe_por) for p in pp_por[c]})
     nomes = {}
     for p in prot:
         if p["nome_cliente"]:
@@ -9067,11 +9111,11 @@ def api_contratos_planilha(customer):
     chave = _ctr_chave(request.args.get("chave"))
     seq = int(request.args.get("seq") or 0)
     lote, col = _ctr_lote(customer), _ctr_coleta(customer, amb)
-    es = q("""select seq, parcelas from cockpit.ctrimp_esperado
+    es = q("""select contrato, seq, valor_itens, parcelas from cockpit.ctrimp_esperado
                where lote_id=%s and contrato_chave=%s""", (lote["id"], chave)) if lote else []
-    ps = q("""select planilha, cliente, loja, situacao, parcelas from cockpit.ctrimp_protheus
+    ps = q("""select contrato, planilha, cliente, loja, situacao, soma_cnb, parcelas from cockpit.ctrimp_protheus
                where coleta_id=%s and contrato_chave=%s""", (col["id"], chave)) if col else []
-    par, _s = _ctr_par_planilhas([{"seq": e["seq"]} for e in es], ps) if ps else ({}, [])
+    par, _s = _ctr_par_planilhas(es, ps) if ps else ({}, [])
     e = next((x for x in es if x["seq"] == seq), None)
     p = par.get(seq)
     return _json({"ok": True, "esperado": (e or {}).get("parcelas") or [],
@@ -9090,9 +9134,9 @@ def api_contratos_competencias(customer):
         return d
     amb = _amb_path(request.args.get("ambiente") or "producao") or "producao"
     lote, col = _ctr_lote(customer), _ctr_coleta(customer, amb)
-    es = q("""select contrato_chave, seq, parcelas from cockpit.ctrimp_esperado where lote_id=%s""",
+    es = q("""select contrato, contrato_chave, seq, valor_itens, parcelas from cockpit.ctrimp_esperado where lote_id=%s""",
            (lote["id"],)) if lote else []
-    ps = q("""select contrato_chave, planilha, parcelas from cockpit.ctrimp_protheus where coleta_id=%s""",
+    ps = q("""select contrato, contrato_chave, planilha, soma_cnb, parcelas from cockpit.ctrimp_protheus where coleta_id=%s""",
            (col["id"],)) if col else []
     pe_por, pp_por = {}, {}
     for e in es:
@@ -9101,7 +9145,8 @@ def api_contratos_competencias(customer):
         pp_por.setdefault(p["contrato_chave"], []).append(p)
     out = []
     for chave, lista in pe_por.items():
-        par, _s = _ctr_par_planilhas(lista, pp_por.get(chave, [])) if pp_por.get(chave) else ({}, [])
+        esc = pp_por.get(chave, [])
+        par, _s = _ctr_par_planilhas(lista, esc) if esc else ({}, [])
         for e in lista:
             p = par.get(e["seq"])
             pp = (p or {}).get("parcelas") or []
