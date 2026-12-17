@@ -82,3 +82,13 @@ ou o de menor número); os demais aparecem como repetição (P11). Vista Planilh
 "Cronog." e "Σ por cronograma"; detalhe com uma coluna por cronograma. Vista Por cliente:
 planilhas sem/2 cronogramas, Σ CNF de 1 cronograma × JSON, Σ CNF de todos. Novo **P13**: planilha
 sem cronograma, com saldo, cujo legado pago cobre o valor original (saldo deveria ser zero).
+
+## Número completo do contrato (17/12/2026)
+
+A base tem contratos com os mesmos dígitos e nomes diferentes (0058/2022 e 0058-IMP/2022;
+0580-IMP/2024 com a planilha 1 e 0580/2024 com a planilha 2). A coleta passa a agrupar pelo
+número completo (PK `coleta_id, filial, contrato, planilha`); antes, planilhas de mesmo número
+nos dois contratos eram somadas numa só, e os cronogramas dos dois pareciam duplicados.
+O casamento com o JSON continua pelos dígitos, planilha a planilha; entre candidatos de mesmo
+número vence o de CNB igual ao JSON e, depois, o de número igual ao do JSON. A planilha que
+sobra entra como P03, com o número do contrato da base.

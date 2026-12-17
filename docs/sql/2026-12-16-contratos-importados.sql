@@ -109,3 +109,9 @@ alter table cockpit.ctrimp_lotes    enable row level security;
 alter table cockpit.ctrimp_esperado enable row level security;
 alter table cockpit.ctrimp_coletas  enable row level security;
 alter table cockpit.ctrimp_protheus enable row level security;
+
+-- 17/12/2026: a base tem contratos com os mesmos dígitos (0058/2022 e 0058-IMP/2022).
+-- A chave da coleta passa a ser o número completo.
+alter table cockpit.ctrimp_protheus drop constraint if exists ctrimp_protheus_pkey;
+alter table cockpit.ctrimp_protheus add primary key (coleta_id, filial, contrato, planilha);
+create index if not exists ctrimp_protheus_chave_idx on cockpit.ctrimp_protheus (coleta_id, contrato_chave);

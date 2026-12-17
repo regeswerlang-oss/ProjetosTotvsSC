@@ -14343,7 +14343,7 @@ function ctrVistaPlanilhas(F, d, cod) {
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.soma_parcelas)}</td>
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.valor_mensal)}</td>
       <td class="px-2 py-1.5 text-xs whitespace-nowrap">${escapeHtml(l.prim_comp || '')}${l.ult_comp ? ' → ' + escapeHtml(l.ult_comp) : ''}</td>
-      ${col ? `<td class="px-2 py-1.5 text-xs border-l border-slate-200">${l.p ? escapeHtml(l.p.planilha) + (l.p.situacao ? ` · sit ${escapeHtml(l.p.situacao)}` : '') : '<span class="text-rose-600">não achou</span>'}</td>
+      ${col ? `<td class="px-2 py-1.5 text-xs border-l border-slate-200">${l.p ? (l.p.contrato && l.p.contrato.trim() !== (l.contrato || '').trim() ? `<div class="text-amber-700" title="Na base o contrato tem outro número">${escapeHtml(l.p.contrato)}</div>` : '') + escapeHtml(l.p.planilha) + (l.p.situacao ? ` · sit ${escapeHtml(l.p.situacao)}` : '') : '<span class="text-rose-600">não achou</span>'}</td>
       <td class="px-2 py-1.5 text-right tabular-nums">${ctrV(l.p?.soma_cnb)}</td>
       <td class="px-2 py-1.5 text-center tabular-nums">${ctrCronCel(l)}</td>
       <td class="px-2 py-1.5 text-right tabular-nums text-xs">${ctrCrons(l).map(x => `<div title="cronograma ${escapeHtml(x.numero)} · ${x.n} parcelas">${ctrCrons(l).length > 1 ? `<span class="text-slate-400">${escapeHtml(x.numero)}</span> ` : ''}${ctrV(x.soma)}</div>`).join('') || '—'}</td>
