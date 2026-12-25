@@ -1,0 +1,75 @@
+# Teste das funções PURAS da coleta de notas fiscais (25/12/2026).
+#
+# Como rodar, de qualquer lugar:  python3 docs/testes/coleta-notas-back.py
+# Extrai o trecho do módulo em vez de importá-lo (o módulo exige Supabase e
+# chaves). Cobre: SELECTs montados só com campos existentes e aceitos pelo
+# filtro de leitura, junção nota × item × pedido × Configurador, retenções e
+# líquido, tipo (NF-e, NFS-e, locação) e situação. Dados fictícios.
+import ast, pathlib, re
+
+RAIZ = pathlib.Path(__file__).resolve().parents[2]
+src = (RAIZ / 'api' / 'index.py').read_text(encoding='utf-8')
+arv = ast.parse(src)
+FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
+      '_fat_situacao', '_fat_montar'}
+VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB'}
+ns = {'re': re}
+for n in arv.body:
+    if (isinstance(n, ast.FunctionDef) and n.name in FN) or (
+            isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') in VAR):
+        exec(compile(ast.get_source_segment(src, n), 'fat', 'exec'), ns)
+
+ok = falhou = 0
+
+
+def confere(nome, cond, extra=None):
+    global ok, falhou
+    if cond:
+        ok += 1
+    else:
+        falhou += 1
+        print('FALHOU:', nome, extra if extra is not None else '')
+
+
+sq = ns['_fat_sqls']('010', ns['FAT_CAMPOS'], '20261201')
+confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SC5', 'CND', 'SF1', 'SE5', 'CT2'}, set(sq))
+for k, v in sq.items():
+    confere(f'{k} só leitura', ns['_fase_sql_erro'](v) is None, ns['_fase_sql_erro'](v))
+    confere(f'{k} sem deletados', "D_E_L_E_T_ = ' '" in v)
+sem = dict(ns['FAT_CAMPOS'], SF2=[c for c in ns['FAT_CAMPOS']['SF2'] if c != 'F2_DIFAL'], F2D=[])
+sq2 = ns['_fat_sqls']('010', sem, '20261201')
+confere('campo ausente sai do SELECT', 'F2_DIFAL' not in sq2['SF2'])
+confere('sem F2D não lê tributos', 'F2D' not in sq2)
+
+nf = dict(F2_FILIAL='0101', F2_CLIENTE='000001', F2_LOJA='01', F2_EMISSAO='20261222', A1_NOME='CLIENTE A',
+          A1_CGC='11.111.111/0001-11', A1_EST='SC', F2_ESPECIE='NFS', F2_FIMP='S')
+it = dict(D2_FILIAL='0101', D2_CLIENTE='000001', D2_LOJA='01', D2_ITEM='01', D2_COD='SERV')
+dados = {
+    'SF2': [dict(nf, F2_DOC='000000043', F2_SERIE='1', F2_VALBRUT='1000', F2_VALISS='20', F2_RECISS='1',
+                 F2_VALIRRF='15', F2_VALPIS='6,5', F2_VALCOFI='30', F2_VALCSLL='10'),
+            dict(nf, F2_DOC='000000044', F2_SERIE='1', F2_VALBRUT='500', F2_FIMP='N'),
+            dict(nf, F2_DOC='000000045', F2_SERIE='3', F2_ESPECIE='SPED', F2_VALBRUT='80', F2_FIMP='')],
+    'SD2': [dict(it, D2_DOC='000000043', D2_SERIE='1', D2_PEDIDO='000010', D2_IDTRIB='X1',
+                 D2_ALQIMP6='0,65', D2_CODISS='1.07.01'),
+            dict(it, D2_DOC='000000044', D2_SERIE='1', D2_PEDIDO='000011', D2_ALQIMP6='1.65'),
+            dict(it, D2_DOC='000000045', D2_SERIE='3', D2_CF='5102')],
+    'SC5': [dict(C5_FILIAL='0101', C5_NUM='000010', C5_MDCONTR='0001/2026', C5_MDPLANI='000001'),
+            dict(C5_FILIAL='0101', C5_NUM='000011', C5_MDCONTR='0002/2026', C5_MDPLANI='000001')],
+    'F2D': [dict(F2D_IDREL='X1', F2D_TRIB='CBS', F2D_VALOR='8.49', F2D_ALIQ='0.9', F2D_BASE='943.5'),
+            dict(F2D_IDREL='X1', F2D_TRIB='IBSEST', F2D_VALOR='0.94', F2D_ALIQ='0.1', F2D_BASE='943.5'),
+            dict(F2D_IDREL='X1', F2D_TRIB='CPRB', F2D_VALOR='45', F2D_ALIQ='4.5', F2D_BASE='1000')],
+}
+a, b, c = ns['_fat_montar'](dados, {'0002/2026': {'007'}})
+confere('número sem zeros', a['numero'] == '43')
+confere('contrato pelo pedido', a['contrato'] == '0001/2026', a['contrato'])
+confere('regime cumulativo', a['regime'] == 'C' and b['regime'] == 'N')
+confere('CSRF somada', a['trib']['csrf'] == 46.5, a['trib'])
+confere('ISS retido e líquido', a['trib']['issRet'] == 20 and a['liquido'] == 918.5, a['liquido'])
+confere('IBS/CBS do Configurador', a['trib']['cbs'] == 8.49 and a['trib']['ibs'] == 0.94)
+confere('tributo desconhecido aparece', a['trib']['outros'] == {'CPRB': 45.0}, a['trib'].get('outros'))
+confere('locação pelo tipo de planilha', b['tipo'] == 'Locação')
+confere('situações', [x['situacao'] for x in (a, b, c)] == ['autorizada', 'rejeitada', 'pendente'])
+confere('NF-e usa CFOP', c['tipo'] == 'NF-e' and c['servico'] == '5102')
+confere('cnpj só dígitos', a['cnpj'] == '11111111000111')
+print(f'{ok} ok, {falhou} falhou')
+raise SystemExit(1 if falhou else 0)

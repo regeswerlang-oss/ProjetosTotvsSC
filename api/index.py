@@ -17587,5 +17587,301 @@ def static_assets(asset):
     return _err(404, "Não encontrado.")
 
 
+# ── Coleta de notas fiscais (Monitor de Contratos e Notas) ──────────────────
+# Spec: docs/specs/2026-12-25-coleta-notas-fiscais.md. Alimenta o painel
+# /notas-digitro/ do DashboardIndex (tabelas totvs.fat_notas e totvs.fat_docs).
+# Só SELECT na base do cliente. Os campos variam por versão do dicionário:
+# primeiro perguntamos ao banco o que existe (ALL_TAB_COLUMNS) e só então
+# montamos as leituras — campo ausente some do SELECT em vez de derrubar tudo.
+FAT_CUSTOMER = "000348D0"
+FAT_DESDE = "20261201"
+FAT_CAMPOS = {
+    "SF2": ["F2_FILIAL", "F2_DOC", "F2_SERIE", "F2_CLIENTE", "F2_LOJA", "F2_TIPO", "F2_EMISSAO",
+            "F2_ESPECIE", "F2_VALBRUT", "F2_VALMERC", "F2_FIMP", "F2_NFELETR", "F2_CHVNFE",
+            "F2_RECISS", "F2_VALISS", "F2_VALIRRF", "F2_VALINSS", "F2_VALPIS", "F2_VALCOFI",
+            "F2_VALCSLL", "F2_VALIMP5", "F2_VALIMP6", "F2_VALICM", "F2_VALIPI", "F2_DIFAL"],
+    "SD2": ["D2_FILIAL", "D2_DOC", "D2_SERIE", "D2_CLIENTE", "D2_LOJA", "D2_ITEM", "D2_COD",
+            "D2_TOTAL", "D2_TES", "D2_CF", "D2_PEDIDO", "D2_CODISS", "D2_CLASFIS", "D2_IDTRIB",
+            "D2_ALIQISS", "D2_ALQIMP5", "D2_ALQIMP6", "D2_PICM", "D2_IPI"],
+    "SC5": ["C5_FILIAL", "C5_NUM", "C5_EMISSAO", "C5_CLIENTE", "C5_LOJACLI", "C5_NOTA", "C5_SERIE",
+            "C5_MDCONTR", "C5_MDPLANI", "C5_MDNUMED"],
+    "CND": ["CND_FILIAL", "CND_CONTRA", "CND_NUMMED", "CND_NUMPLA", "CND_COMPET", "CND_PEDIDO",
+            "CND_VLTOT", "CND_SITUAC", "CND_DTINIC", "CND_DTFIM"],
+    "F2D": ["F2D_FILIAL", "F2D_IDREL", "F2D_TRIB", "F2D_BASE", "F2D_ALIQ", "F2D_VALOR"],
+    "SF1": ["F1_FILIAL", "F1_DTDIGIT", "F1_VALBRUT"],
+    "SE1": ["E1_FILIAL", "E1_EMISSAO", "E1_VALOR", "E1_TIPO"],
+    "SE2": ["E2_FILIAL", "E2_EMISSAO", "E2_VALOR", "E2_TIPO"],
+    "SE5": ["E5_DATA", "E5_RECPAG", "E5_VALOR", "E5_TIPODOC", "E5_SITUACA"],
+    "CT2": ["CT2_DATA", "CT2_VALOR", "CT2_DC"],
+}
+# Código de tributo do Configurador (F2D_TRIB) → chave do painel. O que não casa
+# vai para trib.outros com o código cru: melhor aparecer do que sumir.
+FAT_TRIB = (("CBS", "cbs"), ("IBS", "ibs"), ("ISS", "iss"), ("IRR", "irrf"), ("IRF", "irrf"),
+            ("INS", "inss"), ("CSL", "csll"), ("DIFAL", "difal"), ("ICM", "icms"), ("IPI", "ipi"),
+            ("PIS", "pis"), ("COF", "cofins"))
+
+
+def _fat_sel(campos, alias):
+    """Lista de colunas; ';' sai do texto porque o CSV da REST não tem aspas."""
+    return ", ".join(f"REPLACE(TRIM({alias}.{c}), ';', ',') AS {c}" for c in campos)
+
+
+def _fat_dicts(linhas):
+    if not linhas:
+        return []
+    cab = [re.sub(r"\W", "", (c or "").strip().upper()) for c in linhas[0]]
+    return [{c: (ln[i].strip() if i < len(ln) and ln[i] else "") for i, c in enumerate(cab)}
+            for ln in linhas[1:] if any((c or "").strip() for c in ln)]
+
+
+def _fat_sqls(s, tem, desde):
+    """{rótulo: SELECT}. `tem` = {alias: [campos que existem]}; tabela sem o
+    mínimo necessário simplesmente não é lida."""
+    ok = lambda t, *cs: all(c in tem.get(t, ()) for c in cs)
+    out = {}
+    if ok("SF2", "F2_DOC", "F2_SERIE", "F2_EMISSAO"):
+        out["SF2"] = (f"SELECT {_fat_sel(tem['SF2'], 'F2')}, REPLACE(TRIM(A1.A1_NOME), ';', ',') AS A1_NOME, "
+                      f"TRIM(A1.A1_CGC) AS A1_CGC, A1.A1_EST AS A1_EST FROM SF2{s} F2 "
+                      f"LEFT JOIN SA1{s} A1 ON A1.D_E_L_E_T_ = ' ' AND A1.A1_COD = F2.F2_CLIENTE "
+                      f"AND A1.A1_LOJA = F2.F2_LOJA "
+                      f"WHERE F2.D_E_L_E_T_ = ' ' AND F2.F2_EMISSAO >= '{desde}'")
+        if ok("SD2", "D2_DOC", "D2_SERIE", "D2_PEDIDO"):
+            casa = (f"D2.D2_FILIAL = F2.F2_FILIAL AND D2.D2_DOC = F2.F2_DOC AND D2.D2_SERIE = F2.F2_SERIE "
+                    f"AND D2.D2_CLIENTE = F2.F2_CLIENTE AND D2.D2_LOJA = F2.F2_LOJA")
+            base = (f"FROM SF2{s} F2 JOIN SD2{s} D2 ON D2.D_E_L_E_T_ = ' ' AND {casa} ")
+            onde = f"WHERE F2.D_E_L_E_T_ = ' ' AND F2.F2_EMISSAO >= '{desde}'"
+            out["SD2"] = f"SELECT {_fat_sel(tem['SD2'], 'D2')} {base}{onde}"
+            if ok("SD2", "D2_IDTRIB") and ok("F2D", "F2D_IDREL", "F2D_TRIB", "F2D_VALOR"):
+                out["F2D"] = (f"SELECT {_fat_sel(tem['F2D'], 'TG')} {base}"
+                              f"JOIN F2D{s} TG ON TG.D_E_L_E_T_ = ' ' AND TG.F2D_IDREL = D2.D2_IDTRIB "
+                              f"{onde} AND D2.D2_IDTRIB <> ' '")
+    if ok("SC5", "C5_NUM", "C5_EMISSAO", "C5_MDCONTR"):
+        out["SC5"] = (f"SELECT {_fat_sel(tem['SC5'], 'C5')}, (SELECT SUM(C6.C6_VALOR) FROM SC6{s} C6 "
+                      f"WHERE C6.D_E_L_E_T_ = ' ' AND C6.C6_FILIAL = C5.C5_FILIAL AND C6.C6_NUM = C5.C5_NUM) AS VALOR "
+                      f"FROM SC5{s} C5 WHERE C5.D_E_L_E_T_ = ' ' AND C5.C5_EMISSAO >= '{desde}'")
+    if ok("CND", "CND_CONTRA", "CND_NUMMED", "CND_DTINIC"):
+        out["CND"] = (f"SELECT {_fat_sel(tem['CND'], 'ND')} FROM CND{s} ND "
+                      f"WHERE ND.D_E_L_E_T_ = ' ' AND ND.CND_DTINIC >= '{desde}'")
+    dia = lambda rot, t, dt, vl, extra="", grupo="": (
+        f"SELECT '{rot}' AS PROC, T.{dt} AS DIA, {grupo or chr(39) + ' ' + chr(39)} AS TIPO, COUNT(*) AS QTD, "
+        f"SUM(T.{vl}) AS VALOR FROM {t}{s} T WHERE T.D_E_L_E_T_ = ' ' AND T.{dt} >= '{desde}'{extra} "
+        f"GROUP BY T.{dt}" + (f", {grupo}" if grupo else ""))
+    if ok("SF1", "F1_DTDIGIT", "F1_VALBRUT"):
+        out["SF1"] = dia("ent", "SF1", "F1_DTDIGIT", "F1_VALBRUT")
+    if ok("SE5", "E5_DATA", "E5_RECPAG", "E5_VALOR", "E5_TIPODOC", "E5_SITUACA"):
+        out["SE5"] = dia("bx", "SE5", "E5_DATA", "E5_VALOR",
+                         " AND T.E5_SITUACA <> 'C' AND T.E5_TIPODOC IN ('VL','BA','CP')", "T.E5_RECPAG")
+    if ok("CT2", "CT2_DATA", "CT2_VALOR", "CT2_DC"):
+        out["CT2"] = dia("ctb", "CT2", "CT2_DATA", "CT2_VALOR", " AND T.CT2_DC <> '4'")
+    return out
+
+
+def _fat_dt(v):
+    v = re.sub(r"\D", "", v or "")
+    return f"{v[:4]}-{v[4:6]}-{v[6:8]}" if len(v) == 8 else None
+
+
+def _fat_n(v):
+    return round(float(_ctr_num(v) or 0), 2)
+
+
+def _fat_situacao(fimp):
+    return {"S": "autorizada", "N": "rejeitada", "D": "denegada", "T": "transmitida"}.get(
+        (fimp or "").strip().upper(), "pendente")
+
+
+def _fat_montar(dados, tipo_plan=None):
+    """Linhas cruas → notas no formato de totvs.fat_notas. Função pura (testável).
+    tipo_plan = {contrato: {tipos de planilha}} da última coleta de contratos."""
+    itens, trib, ped = {}, {}, {}
+    for g in dados.get("F2D", ()):
+        trib.setdefault(g.get("F2D_IDREL"), []).append(g)
+    for p in dados.get("SC5", ()):
+        ped[(p.get("C5_FILIAL"), p.get("C5_NUM"))] = p
+    chave = lambda r, x: tuple(r.get(f"{x}_{c}") or "" for c in ("FILIAL", "DOC", "SERIE", "CLIENTE", "LOJA"))
+    for d in dados.get("SD2", ()):
+        itens.setdefault(chave(d, "D2"), []).append(d)
+    notas = []
+    for f in dados.get("SF2", ()):
+        its = itens.get(chave(f, "F2"), [])
+        t = {"iss": _fat_n(f.get("F2_VALISS")), "irrf": _fat_n(f.get("F2_VALIRRF")),
+             "inss": _fat_n(f.get("F2_VALINSS")),
+             "csrf": round(sum(_fat_n(f.get(c)) for c in ("F2_VALPIS", "F2_VALCOFI", "F2_VALCSLL")), 2),
+             "pis": _fat_n(f.get("F2_VALIMP6")), "cofins": _fat_n(f.get("F2_VALIMP5")),
+             "icms": _fat_n(f.get("F2_VALICM")), "ipi": _fat_n(f.get("F2_VALIPI")),
+             "difal": _fat_n(f.get("F2_DIFAL"))}
+        soma, outros, bruto_tg = {}, {}, []
+        for d in its:
+            for g in trib.get(d.get("D2_IDTRIB"), []) if d.get("D2_IDTRIB") else []:
+                cod, vl = (g.get("F2D_TRIB") or "").upper(), _fat_n(g.get("F2D_VALOR"))
+                bruto_tg.append([cod, _fat_n(g.get("F2D_BASE")), _ctr_num(g.get("F2D_ALIQ")) or 0, vl])
+                k = next((v for p, v in FAT_TRIB if p in cod), None)
+                if k:
+                    soma[k] = round(soma.get(k, 0) + vl, 2)
+                else:
+                    outros[cod] = round(outros.get(cod, 0) + vl, 2)
+        # IBS/CBS só existem no Configurador; nos demais o livro legado manda e o
+        # Configurador completa o que o legado deixou zerado.
+        for k, v in soma.items():
+            if not t.get(k):
+                t[k] = v
+        reciss = (f.get("F2_RECISS") or "").strip() in ("1", "S")
+        if reciss and t["iss"]:
+            t["issRet"] = t["iss"]
+        if outros:
+            t["outros"] = outros
+        cts = sorted({(ped.get((d.get("D2_FILIAL"), d.get("D2_PEDIDO"))) or {}).get("C5_MDCONTR") or "" for d in its} - {""})
+        pls = sorted({(ped.get((d.get("D2_FILIAL"), d.get("D2_PEDIDO"))) or {}).get("C5_MDPLANI") or "" for d in its} - {""})
+        tps = set().union(*[(tipo_plan or {}).get(c, set()) for c in cts]) if cts else set()
+        esp, serie = (f.get("F2_ESPECIE") or "").upper(), (f.get("F2_SERIE") or "").strip()
+        tipo = ("NF-e" if esp == "SPED" else
+                "Locação" if serie == "999" or tps == {"007"} else "NFS-e")
+        aliq = {round(float(_ctr_num(d.get("D2_ALQIMP6")) or 0), 2) for d in its}
+        regime = ("C" if aliq == {0.65} else "N" if aliq == {1.65} else "Z" if aliq == {0.0} else
+                  "M" if aliq else None)
+        valor = _fat_n(f.get("F2_VALBRUT"))
+        serv = sorted({re.sub(r"\D", "", d.get("D2_CODISS") or "") for d in its} - {""})
+        cfs = sorted({d.get("D2_CF") or "" for d in its} - {""})
+        em = _fat_dt(f.get("F2_EMISSAO"))
+        notas.append({
+            "id": "prt-" + "-".join(re.sub(r"\W", "", x) or "0" for x in chave(f, "F2")),
+            "tipo": tipo, "serie": serie, "numero": (f.get("F2_DOC") or "").lstrip("0") or "0",
+            "emissao": em, "cnpj": re.sub(r"\D", "", f.get("A1_CGC") or "") or None,
+            "cliente": f.get("A1_NOME"), "uf": f.get("A1_EST"),
+            "servico": "+".join(serv if tipo != "NF-e" else cfs) or None, "regime": regime,
+            "situacao": _fat_situacao(f.get("F2_FIMP")), "valor": valor,
+            "liquido": round(valor - t["irrf"] - t["csrf"] - t["inss"] - t.get("issRet", 0), 2),
+            "contrato": "+".join(cts) or None, "planilha": "+".join(pls) or None,
+            "competencia": f"{em[5:7]}/{em[:4]}" if em else None,
+            "rps": f.get("F2_NFELETR") or None, "chave": f.get("F2_CHVNFE") or None, "trib": t,
+            "bruto": {"especie": esp, "filial": f.get("F2_FILIAL"), "tribGen": bruto_tg,
+                      "itens": [{k[3:].lower(): d.get(k) for k in
+                                 ("D2_ITEM", "D2_COD", "D2_TOTAL", "D2_TES", "D2_CF", "D2_PEDIDO",
+                                  "D2_CODISS", "D2_CLASFIS", "D2_ALIQISS", "D2_ALQIMP5", "D2_ALQIMP6")
+                                 if d.get(k)} for d in its]}})
+    return notas
+
+
+FAT_COLS = ("id", "tipo", "serie", "numero", "emissao", "cnpj", "cliente", "uf", "servico", "regime",
+            "situacao", "valor", "liquido", "contrato", "planilha", "competencia", "rps", "chave")
+
+
+def _fat_gravar(notas, docs, desde):
+    con = db()
+    con.autocommit = False
+    try:
+        with con, con.cursor() as cur:
+            if notas:
+                execute_values(cur, f"""insert into totvs.fat_notas
+                    ({', '.join(FAT_COLS)}, trib, bruto, origem, lote, atualizado_em, atualizado_por) values %s
+                    on conflict (id) do update set
+                    {', '.join(f'{c}=excluded.{c}' for c in FAT_COLS[1:])},
+                    trib=excluded.trib, bruto=excluded.bruto, atualizado_em=now()""",
+                    [tuple(n[c] for c in FAT_COLS) + (json.dumps(n["trib"]), json.dumps(n["bruto"]))
+                     for n in notas], page_size=300,
+                    template="(" + ",".join(["%s"] * (len(FAT_COLS) + 2)) + ",'protheus','rest',now(),'coleta')")
+            # Nota que sumiu da SF2 (excluída no Protheus) fica marcada, não apagada.
+            cur.execute("""update totvs.fat_notas set situacao='excluida', atualizado_em=now()
+                            where origem='protheus' and emissao >= %s and situacao <> 'excluida'
+                              and not (id = any(%s))""", (_fat_dt(desde), [n["id"] for n in notas]))
+            execute_values(cur, """insert into totvs.fat_docs(col, id, data, updated_at, updated_by) values %s
+                on conflict (col, id) do update set data=excluded.data, updated_at=now(), updated_by='coleta'""",
+                [(c, i, json.dumps(d, ensure_ascii=False)) for c, i, d in docs],
+                template="(%s,%s,%s,now(),'coleta')", page_size=300)
+    finally:
+        con.close()
+
+
+@app.route("/api/cron/coleta-notas", methods=["GET", "POST"])
+def api_cron_coleta_notas():
+    """pg_cron: lê SF2/SD2/F2D/SC5/CND e os totais do dia (SF1/SE5/CT2) da
+    produção e grava no monitor. Resposta só com contagens, nunca com dado de
+    cliente. ?contratos=1 relê também os contratos (CN9/CNA/CNF)."""
+    if not _cron_autorizado():
+        return _err(401, "CRON_SECRET inválido ou ausente.")
+    ini, amb = time.time(), "producao"
+    cfg = _cfg_ambiente(FAT_CUSTOMER, amb)
+    if not cfg or not cfg.get("ativo"):
+        return _err(409, "Ambiente de produção não cadastrado ou inativo.")
+    try:
+        heads, auth, tok, tmo = _sessao_protheus(cfg, FAT_CUSTOMER, amb)
+    except RuntimeError as e:
+        return _err(500, str(e))
+    s = _aud_sufixo(cfg)
+
+    def ler(sql):
+        if (m := _fase_sql_erro(sql)):
+            raise RuntimeError(m)
+        resta = MOV_CRON_ORCAMENTO_S - (time.time() - ini)
+        if resta < 3:
+            raise RuntimeError("tempo da função esgotado")
+        r = requests.post(f"{cfg['url_rest']}/query",
+                          json={"token": tok, "tipo": "cadastros", "sql": sql,
+                                "limite": max(int(cfg.get("limite_linhas") or 50000), 50000)},
+                          headers=heads, auth=auth,
+                          params={"empresa": cfg.get("empresa") or "01", "filial": cfg.get("filial") or "01"},
+                          timeout=min(tmo, resta), verify=_verifica_tls(cfg))
+        d = _json_da_resposta(r)
+        if r.status_code >= 400 or not d.get("ok"):
+            raise RuntimeError(d.get("erro") or f"HTTP {r.status_code}: {_trecho(r)}")
+        if d.get("truncado"):
+            raise RuntimeError("leitura truncada pelo limite de linhas")
+        return _aud_csv(d.get("csv") or "")
+
+    dados, erros, contratos = {}, {}, None
+    try:
+        tabs = ", ".join(f"'{t}{s}'" for t in FAT_CAMPOS)
+        cols = _fat_dicts(ler("SELECT DISTINCT TABLE_NAME AS T, COLUMN_NAME AS C FROM ALL_TAB_COLUMNS "
+                              f"WHERE TABLE_NAME IN ({tabs})"))
+        ex = {(c["T"][:3], c["C"]) for c in cols}
+        tem = {t: [c for c in cs if (t, c) in ex] for t, cs in FAT_CAMPOS.items()}
+        for rot, sql in _fat_sqls(s, tem, FAT_DESDE).items():
+            try:
+                dados[rot] = _fat_dicts(ler(sql))
+            except (RuntimeError, requests.RequestException) as e:
+                erros[rot] = str(e)[:300]
+        if "SF2" not in dados:
+            raise RuntimeError("SF2: " + erros.get("SF2", "campos mínimos não encontrados"))
+        # Sem os itens, contrato e regime sairiam vazios por cima do que já foi lido.
+        if "SD2" not in dados or "SC5" not in dados:
+            raise RuntimeError("itens ou pedidos não lidos: " + str(erros))
+        tp = {}
+        for r in q("""select contrato, tipo_plan from cockpit.ctrimp_protheus where coleta_id =
+                        (select id from cockpit.ctrimp_coletas where customer=%s and ambiente=%s
+                          order by lido_em desc limit 1)""", (FAT_CUSTOMER, amb)):
+            tp.setdefault((r["contrato"] or "").strip(), set()).add((r["tipo_plan"] or "").strip())
+        notas = _fat_montar(dados, tp)
+        docs = [("auto", rot, {"linhas": dados[rot]}) for rot in ("SF1", "SE5", "CT2") if rot in dados]
+        docs += [("prt", rot, {"linhas": dados[rot]}) for rot in ("SC5", "CND") if rot in dados]
+        faltam = {t: [c for c in cs if (t, c) not in ex] for t, cs in FAT_CAMPOS.items()}
+        docs.append(("sync", "protheus", {
+            "em": datetime.now(timezone.utc).isoformat(), "ok": not erros, "erros": erros,
+            "linhas": {k: len(v) for k, v in dados.items()}, "notas": len(notas),
+            "campos_ausentes": {t: c for t, c in faltam.items() if c}}))
+        _fat_gravar(notas, docs, FAT_DESDE)
+        if request.args.get("contratos") == "1":
+            t0 = time.time()
+            linhas = ler(_ctr_sql(s))
+            pls = _ctr_parse_protheus(linhas)
+            if pls:
+                _ctr_gravar_coleta(FAT_CUSTOMER, amb, pls, "rest",
+                                   duracao_ms=int((time.time() - t0) * 1000), linhas=len(linhas) - 1)
+                contratos = len(pls)
+    except (RuntimeError, requests.RequestException, psycopg2.Error) as e:
+        msg = f"{type(e).__name__}: {e}"[:500]
+        _log_coleta(FAT_CUSTOMER, amb, "notas", ini, False, erro=msg, por="cron")
+        try:
+            execute("""insert into totvs.fat_docs(col, id, data, updated_by) values ('sync','erro',%s,'coleta')
+                       on conflict (col, id) do update set data=excluded.data, updated_at=now()""",
+                    (json.dumps({"em": datetime.now(timezone.utc).isoformat(), "erro": msg}),))
+        except psycopg2.Error:
+            pass
+        return _err(502, msg)
+    _log_coleta(FAT_CUSTOMER, amb, "notas", ini, True, itens=len(notas),
+                linhas=sum(map(len, dados.values())), por="cron")
+    return _json({"ok": True, "notas": len(notas), "linhas": {k: len(v) for k, v in dados.items()},
+                  "erros": erros, "contratos": contratos, "duracao_ms": int((time.time() - ini) * 1000)})
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5055)), debug=True)
