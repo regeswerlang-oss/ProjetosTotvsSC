@@ -5,15 +5,18 @@
 # chaves). Cobre: SELECTs montados só com campos existentes e aceitos pelo
 # filtro de leitura, junção nota × item × pedido × Configurador, retenções e
 # líquido, tipo (NF-e, NFS-e, locação) e situação. Dados fictícios.
-import ast, pathlib, re
+import ast, base64, json, pathlib, re
+from datetime import datetime, timezone
 
 RAIZ = pathlib.Path(__file__).resolve().parents[2]
 src = (RAIZ / 'api' / 'index.py').read_text(encoding='utf-8')
 arv = ast.parse(src)
 FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
-      '_fat_situacao', '_fat_montar'}
-VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB'}
-ns = {'re': re}
+      '_fat_situacao', '_fat_montar', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
+      '_fat_xml_coletar', '_trans_url'}
+VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_COLS', 'FAT_DO_XML',
+       'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER'}
+ns = {'re': re, 'base64': base64, 'json': json, 'datetime': datetime, 'timezone': timezone}
 for n in arv.body:
     if (isinstance(n, ast.FunctionDef) and n.name in FN) or (
             isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') in VAR):
@@ -31,7 +34,7 @@ def confere(nome, cond, extra=None):
         print('FALHOU:', nome, extra if extra is not None else '')
 
 
-sq = ns['_fat_sqls']('010', ns['FAT_CAMPOS'], '20261201')
+sq = ns['_fat_sqls']('010', ns['FAT_CAMPOS'], '20261101')
 confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SC5', 'CND', 'SF1', 'SE5', 'CT2'}, set(sq))
 for k, v in sq.items():
     confere(f'{k} só leitura', ns['_fase_sql_erro'](v) is None, ns['_fase_sql_erro'](v))
@@ -71,5 +74,44 @@ confere('locação pelo tipo de planilha', b['tipo'] == 'Locação')
 confere('situações', [x['situacao'] for x in (a, b, c)] == ['autorizada', 'rejeitada', 'pendente'])
 confere('NF-e usa CFOP', c['tipo'] == 'NF-e' and c['servico'] == '5102')
 confere('cnpj só dígitos', a['cnpj'] == '11111111000111')
+confere('medição só da revisão atual', "CN9_REVATU = ' '" in sq['CND'])
+confere('recno da SF2', 'F2.R_E_C_N_O_ AS RECNO' in sq['SF2'])
+confere('releitura preserva o XML', 'then fat_notas.chave else excluded.chave' in ns['_fat_set']()
+        and 'contrato=excluded.contrato' in ns['_fat_set']())
+
+# XML do TSS
+b64 = lambda s, e='utf-8': base64.b64encode(s.encode(e)).decode()
+tx = ns['_fat_xml_texto']
+confere('prefere a nota autorizada', '<infNFSe' in tx({
+    'xml': b64('<DPS><infDPS Id="1"/></DPS>'), 'xml_ret': b64('<NFSe><infNFSe Id="1"/></NFSe>')}))
+confere('aceita prefixo', 'infDPS' in tx({'xml': b64('<a/>'), 'xml_erp': b64('<n:infDPS Id="1"/>')}))
+confere('texto em cp1252', 'São' in tx({'xml': b64('<infNFe >São</infNFe>', 'cp1252')}))
+confere('sem XML', tx({'erro': 'x'}) == '')
+mk = lambda i, sit='autorizada', tipo='NFS-e', rec=1: {
+    'id': i, 'situacao': sit, 'tipo': tipo, 'valor': 10.0, 'bruto': {'recno': rec}}
+tem = {'a': {'sit': 'autorizada', 'valor': '10.0'}, 'b': {'sit': 'transmitida', 'valor': '10'},
+       'c': {'sit': 'autorizada', 'valor': '10', 'erro': 'x'}}
+fila = [n['id'] for n in ns['_fat_xml_faltam'](
+    [mk('a'), mk('c'), mk('b'), mk('d'), mk('e', 'pendente'), mk('f', tipo='Locação'), mk('g', rec=0)], tem)]
+confere('fila do XML', fila == ['b', 'd', 'c'], fila)
+gravados, pedidos = {}, []
+
+
+def chamar(cfg, cust, amb, rota, corpo, tmo, fonte=''):
+    pedidos.append((rota, corpo['recnos'], fonte))
+    return {'notas': [{'recno': 3, 'erro': 'sem nota'} if r == 3 else {'recno': r, 'xml': b64('<infNFe >x</infNFe>')}
+                      for r in corpo['recnos'] if r != 5]}
+
+
+ns.update(q=lambda *a: [], execute=lambda sql, p: gravados.update({p[0]: json.loads(p[1])}), _trans_chamar=chamar)
+tot = ns['_fat_xml_coletar']({}, 'producao', [mk(f'n{i}', rec=i) for i in range(1, 13)], lambda: 40)
+confere('lotes de 10', [len(p[1]) for p in pedidos] == [10, 2] and pedidos[0][::2] == ('xml', 'TSCTSSREST'), pedidos)
+confere('contagem do XML', tot == {'pendentes': 1, 'lidos': 10, 'falhas': 1}, tot)
+confere('erro guardado, ausente não', gravados['n3']['erro'] == 'sem nota' and 'n5' not in gravados)
+confere('sem tempo não chama', ns['_fat_xml_coletar']({}, 'producao', [mk('z')], lambda: 5)['pendentes'] == 1
+        and len(pedidos) == 2)
+u = {'url_rest': 'https://x/rest/tscmonit'}
+confere('URL dos fontes', ns['_trans_url'](u) == 'https://x/rest/tsctrans'
+        and ns['_trans_url'](u, 'TSCTSSREST') == 'https://x/rest/tsctss')
 print(f'{ok} ok, {falhou} falhou')
 raise SystemExit(1 if falhou else 0)

@@ -34,3 +34,28 @@ A resposta traz contagens e erros, nunca dado de cliente.
 - Locação: planilha do tipo 007 ou série 999.
 
 Teste: `python3 docs/testes/coleta-notas-back.py`.
+
+## XML das notas, buscado no TSS (26/12/2026)
+
+Pedido do Reges: comparar bases, alíquotas e DIFAL nota a nota com novembro, com o
+XML vindo do TSS por dentro do Protheus, via REST. As tabelas do TSS não ficam no
+banco do Protheus, então SQL não alcança.
+
+- Fonte novo `fontes/tlpp/TSCTSSREST.tlpp`, só leitura, mesmo `MV_TSCTOKN` e mesmo
+  `[HTTPURI]` do TSCMONITREST:
+  - `GET /tsctss/ping`: base, filial e, com o token, URL e entidade do TSS.
+  - `POST /tsctss/xml`: `{recnos: [...]}` (até 30 R_E_C_N_O_ da SF2) ou `{doc, serie}`.
+    Chama `RETORNANOTASNX` (NF-e) ou `RETORNANFSE` (NFS-e), como o DANFE e o DANFSE.
+    Os XMLs voltam em Base64. Erro de uma nota fica na nota.
+- Instalação: compilar no RPO do ambiente do REST e reiniciar o serviço. Precisa dos
+  clients `WSNFESBRA` e `WSNFSE001` no RPO, que já atendem o DANFE e o DANFSE.
+- A coleta grava as notas e, com o tempo que sobra, pede em lotes de 10 os XMLs que
+  faltam: `fat_docs`, `col = 'xml'`, `id` da nota. Pede de novo quando a situação ou
+  o valor muda. `sync/xml` guarda a contagem ou o erro (404 = fonte não compilado).
+- Quem lê o XML é o painel (`lerXml`); a releitura da SF2 não desfaz o que veio dele.
+- O ambiente sai do `tpAmb` do XML, não do parâmetro.
+
+**Situação em 26/12/2026: fonte não compilado nem chamado em ambiente nenhum.**
+
+Na mesma mudança: notas desde 01/11/2026, medições só da revisão atual do contrato e
+notas importadas à mão (`prt-xml-*`) deixam de ser marcadas como excluídas.
