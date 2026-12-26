@@ -3534,10 +3534,11 @@ class _TransErro(Exception):
         self.status = status
 
 
-def _trans_url(cfg):
-    """…/rest/tscmonit → …/rest/tsctrans: os dois fontes moram no mesmo
-    [HTTPURI], então a URL cadastrada no ⚙ Ambiente serve aos dois."""
-    return re.sub(r"/tscmonit$", "", (cfg.get("url_rest") or "").rstrip("/"), flags=re.I) + "/tsctrans"
+def _trans_url(cfg, fonte="TSCTRANSREST"):
+    """…/rest/tscmonit → …/rest/tsctrans (ou /tsctss): os fontes moram no mesmo
+    [HTTPURI], então a URL cadastrada no ⚙ Ambiente serve a todos."""
+    return re.sub(r"/tscmonit$", "", (cfg.get("url_rest") or "").rstrip("/"), flags=re.I) + (
+        "/tsctss" if fonte == "TSCTSSREST" else "/tsctrans")
 
 
 def _trans_tabela(v):
@@ -3578,11 +3579,13 @@ def _trans_norm(s):
     return " ".join(s.upper().split())
 
 
-def _trans_chamar(cfg, customer, amb, rota, corpo, tmo):
+def _trans_chamar(cfg, customer, amb, rota, corpo, tmo, fonte="TSCTRANSREST"):
+    """POST numa rota dos fontes irmãos do TSCMONITREST (TSCTRANSREST ou TSCTSSREST)."""
     heads, auth, tok, _t = _sessao_protheus(cfg, customer, amb)
     if not tok:
         raise _TransErro(409, f"Sem token cadastrado na {amb} — a REST da base recusa sem o X-TSC-Token.")
-    url = f"{_trans_url(cfg)}/{rota}"
+    base = _trans_url(cfg, fonte)
+    url = f"{base}/{rota}"
     try:
         r = requests.post(url, json={"token": tok, **corpo}, headers=heads, auth=auth,
                           params={"empresa": cfg.get("empresa") or "01",
@@ -3594,7 +3597,7 @@ def _trans_chamar(cfg, customer, amb, rota, corpo, tmo):
     if r.status_code >= 400 or not dados.get("ok"):
         msg = dados.get("erro")
         if not msg and r.status_code == 404:
-            msg = (f"HTTP 404 em /tsctrans/{rota}: o TSCTRANSREST.tlpp não está compilado no RPO "
+            msg = (f"HTTP 404 em /{base.rsplit('/', 1)[-1]}/{rota}: o {fonte}.tlpp não está compilado no RPO "
                    f"desta base ({cfg.get('environment') or '?'}) ou o REST não foi reiniciado "
                    f"depois de compilar. Ele é um fonte separado do TSCMONITREST.")
         raise _TransErro(502 if r.status_code < 400 else r.status_code,
@@ -17594,7 +17597,7 @@ def static_assets(asset):
 # primeiro perguntamos ao banco o que existe (ALL_TAB_COLUMNS) e só então
 # montamos as leituras — campo ausente some do SELECT em vez de derrubar tudo.
 FAT_CUSTOMER = "000348D0"
-FAT_DESDE = "20261201"
+FAT_DESDE = "20261101"
 FAT_CAMPOS = {
     "SF2": ["F2_FILIAL", "F2_DOC", "F2_SERIE", "F2_CLIENTE", "F2_LOJA", "F2_TIPO", "F2_EMISSAO",
             "F2_ESPECIE", "F2_VALBRUT", "F2_VALMERC", "F2_FIMP", "F2_NFELETR", "F2_CHVNFE",
@@ -17606,7 +17609,7 @@ FAT_CAMPOS = {
     "SC5": ["C5_FILIAL", "C5_NUM", "C5_EMISSAO", "C5_CLIENTE", "C5_LOJACLI", "C5_NOTA", "C5_SERIE",
             "C5_MDCONTR", "C5_MDPLANI", "C5_MDNUMED"],
     "CND": ["CND_FILIAL", "CND_CONTRA", "CND_NUMMED", "CND_NUMPLA", "CND_COMPET", "CND_PEDIDO",
-            "CND_VLTOT", "CND_SITUAC", "CND_DTINIC", "CND_DTFIM"],
+            "CND_VLTOT", "CND_SITUAC", "CND_DTINIC", "CND_DTFIM", "CND_REVISA"],
     "F2D": ["F2D_FILIAL", "F2D_IDREL", "F2D_TRIB", "F2D_BASE", "F2D_ALIQ", "F2D_VALOR"],
     "SF1": ["F1_FILIAL", "F1_DTDIGIT", "F1_VALBRUT"],
     "SE1": ["E1_FILIAL", "E1_EMISSAO", "E1_VALOR", "E1_TIPO"],
@@ -17640,7 +17643,7 @@ def _fat_sqls(s, tem, desde):
     ok = lambda t, *cs: all(c in tem.get(t, ()) for c in cs)
     out = {}
     if ok("SF2", "F2_DOC", "F2_SERIE", "F2_EMISSAO"):
-        out["SF2"] = (f"SELECT {_fat_sel(tem['SF2'], 'F2')}, REPLACE(TRIM(A1.A1_NOME), ';', ',') AS A1_NOME, "
+        out["SF2"] = (f"SELECT {_fat_sel(tem['SF2'], 'F2')}, F2.R_E_C_N_O_ AS RECNO, REPLACE(TRIM(A1.A1_NOME), ';', ',') AS A1_NOME, "
                       f"TRIM(A1.A1_CGC) AS A1_CGC, A1.A1_EST AS A1_EST FROM SF2{s} F2 "
                       f"LEFT JOIN SA1{s} A1 ON A1.D_E_L_E_T_ = ' ' AND A1.A1_COD = F2.F2_CLIENTE "
                       f"AND A1.A1_LOJA = F2.F2_LOJA "
@@ -17659,9 +17662,12 @@ def _fat_sqls(s, tem, desde):
         out["SC5"] = (f"SELECT {_fat_sel(tem['SC5'], 'C5')}, (SELECT SUM(C6.C6_VALOR) FROM SC6{s} C6 "
                       f"WHERE C6.D_E_L_E_T_ = ' ' AND C6.C6_FILIAL = C5.C5_FILIAL AND C6.C6_NUM = C5.C5_NUM) AS VALOR "
                       f"FROM SC5{s} C5 WHERE C5.D_E_L_E_T_ = ' ' AND C5.C5_EMISSAO >= '{desde}'")
-    if ok("CND", "CND_CONTRA", "CND_NUMMED", "CND_DTINIC"):
+    if ok("CND", "CND_CONTRA", "CND_REVISA", "CND_NUMMED", "CND_DTINIC"):
+        # Cada revisão do contrato copia as medições na CND: vale só a revisão atual.
         out["CND"] = (f"SELECT {_fat_sel(tem['CND'], 'ND')} FROM CND{s} ND "
-                      f"WHERE ND.D_E_L_E_T_ = ' ' AND ND.CND_DTINIC >= '{desde}'")
+                      f"WHERE ND.D_E_L_E_T_ = ' ' AND ND.CND_DTINIC >= '{desde}' AND EXISTS (SELECT 1 FROM CN9{s} C9 "
+                      f"WHERE C9.D_E_L_E_T_ = ' ' AND C9.CN9_FILIAL = ND.CND_FILIAL AND C9.CN9_NUMERO = ND.CND_CONTRA "
+                      f"AND C9.CN9_REVISA = ND.CND_REVISA AND C9.CN9_REVATU = ' ')")
     dia = lambda rot, t, dt, vl, extra="", grupo="": (
         f"SELECT '{rot}' AS PROC, T.{dt} AS DIA, {grupo or chr(39) + ' ' + chr(39)} AS TIPO, COUNT(*) AS QTD, "
         f"SUM(T.{vl}) AS VALOR FROM {t}{s} T WHERE T.D_E_L_E_T_ = ' ' AND T.{dt} >= '{desde}'{extra} "
@@ -17754,7 +17760,8 @@ def _fat_montar(dados, tipo_plan=None):
             "contrato": "+".join(cts) or None, "planilha": "+".join(pls) or None,
             "competencia": f"{em[5:7]}/{em[:4]}" if em else None,
             "rps": f.get("F2_NFELETR") or None, "chave": f.get("F2_CHVNFE") or None, "trib": t,
-            "bruto": {"especie": esp, "filial": f.get("F2_FILIAL"), "tribGen": bruto_tg,
+            "bruto": {"especie": esp, "filial": f.get("F2_FILIAL"), "recno": int(_ctr_num(f.get("RECNO")) or 0),
+                      "tribGen": bruto_tg,
                       "itens": [{k[3:].lower(): d.get(k) for k in
                                  ("D2_ITEM", "D2_COD", "D2_TOTAL", "D2_TES", "D2_CF", "D2_PEDIDO",
                                   "D2_CODISS", "D2_CLASFIS", "D2_ALIQISS", "D2_ALQIMP5", "D2_ALQIMP6")
@@ -17766,6 +17773,20 @@ FAT_COLS = ("id", "tipo", "serie", "numero", "emissao", "cnpj", "cliente", "uf",
             "situacao", "valor", "liquido", "contrato", "planilha", "competencia", "rps", "chave")
 
 
+# O que o XML da nota já preencheu (ver fat-app.js do painel) vale mais que o livro
+# da SF2: a releitura só mexe no resto, salvo se o valor da nota mudou.
+FAT_DO_XML = ("emissao", "cnpj", "cliente", "uf", "servico", "regime", "liquido", "competencia", "rps", "chave")
+FAT_TEM_XML = "(fat_notas.bruto ? 'amb' and fat_notas.valor = excluded.valor)"
+
+
+def _fat_set():
+    cols = [f"{c}=case when {FAT_TEM_XML} then fat_notas.{c} else excluded.{c} end" if c in FAT_DO_XML
+            else f"{c}=excluded.{c}" for c in FAT_COLS[1:]]
+    return ", ".join(cols + [
+        f"trib=case when {FAT_TEM_XML} then excluded.trib || fat_notas.trib else excluded.trib end",
+        f"bruto=case when {FAT_TEM_XML} then fat_notas.bruto || excluded.bruto else excluded.bruto end"])
+
+
 def _fat_gravar(notas, docs, desde):
     con = db()
     con.autocommit = False
@@ -17775,21 +17796,89 @@ def _fat_gravar(notas, docs, desde):
                 execute_values(cur, f"""insert into totvs.fat_notas
                     ({', '.join(FAT_COLS)}, trib, bruto, origem, lote, atualizado_em, atualizado_por) values %s
                     on conflict (id) do update set
-                    {', '.join(f'{c}=excluded.{c}' for c in FAT_COLS[1:])},
-                    trib=excluded.trib, bruto=excluded.bruto, atualizado_em=now()""",
+                    {_fat_set()}, atualizado_em=now()""",
                     [tuple(n[c] for c in FAT_COLS) + (json.dumps(n["trib"]), json.dumps(n["bruto"]))
                      for n in notas], page_size=300,
                     template="(" + ",".join(["%s"] * (len(FAT_COLS) + 2)) + ",'protheus','rest',now(),'coleta')")
             # Nota que sumiu da SF2 (excluída no Protheus) fica marcada, não apagada.
             cur.execute("""update totvs.fat_notas set situacao='excluida', atualizado_em=now()
                             where origem='protheus' and emissao >= %s and situacao <> 'excluida'
-                              and not (id = any(%s))""", (_fat_dt(desde), [n["id"] for n in notas]))
+                              and id not like 'prt-xml-%%' and not (id = any(%s))""", (_fat_dt(desde), [n["id"] for n in notas]))
             execute_values(cur, """insert into totvs.fat_docs(col, id, data, updated_at, updated_by) values %s
                 on conflict (col, id) do update set data=excluded.data, updated_at=now(), updated_by='coleta'""",
                 [(c, i, json.dumps(d, ensure_ascii=False)) for c, i, d in docs],
                 template="(%s,%s,%s,now(),'coleta')", page_size=300)
     finally:
         con.close()
+
+
+# ── XML das notas no TSS ────────────────────────────────────────────────────
+# O XML vem de dentro do Protheus: o TSCTSSREST.tlpp chama os métodos de consulta
+# do TSS. Aqui só guardamos o texto em fat_docs (col 'xml', id da nota); quem lê
+# bases, alíquotas e DIFAL é o lerXml do painel, para não haver dois leitores.
+FAT_XML_LOTE = 10
+
+
+def _fat_xml_texto(nota):
+    """Dos XMLs que o TSS guarda da mesma nota, o mais completo: nota autorizada,
+    depois a DPS enviada. Sem nenhum conhecido, o primeiro que vier."""
+    xs = []
+    for k in ("xml", "xml_prot", "xml_ret", "xml_erp"):
+        if nota.get(k):
+            try:
+                b = base64.b64decode(nota[k])
+            except ValueError:
+                continue
+            try:
+                xs.append(b.decode("utf-8"))
+            except UnicodeDecodeError:
+                xs.append(b.decode("cp1252", "replace"))
+    for marca in ("infNFSe", "infNFe", "infDPS"):
+        for x in xs:
+            if re.search(r"<(\w+:)?" + marca + r"[\s>]", x):
+                return x
+    return xs[0] if xs else ""
+
+
+def _fat_xml_faltam(notas, tem):
+    """Notas sem XML guardado, ou que mudaram de situação ou valor desde a última
+    busca. As que já deram erro vão para o fim da fila."""
+    fila = []
+    for n in notas:
+        if not n["bruto"].get("recno") or n["situacao"] == "pendente" or n["tipo"] == "Locação":
+            continue
+        d = tem.get(n["id"])
+        if d and not d.get("erro") and d.get("sit") == n["situacao"] and float(d.get("valor") or 0) == n["valor"]:
+            continue
+        fila.append((bool(d and d.get("erro")), n))
+    return [n for _, n in sorted(fila, key=lambda x: x[0])]
+
+
+def _fat_xml_coletar(cfg, amb, notas, resta):
+    """Busca os XMLs que faltam enquanto houver tempo. `resta` devolve segundos."""
+    tem = {r["id"]: r for r in q("""select id, data->>'sit' sit, data->>'valor' valor, data->>'erro' erro
+                                      from totvs.fat_docs where col='xml'""")}
+    fila, lidos, falhas = _fat_xml_faltam(notas, tem), 0, 0
+    total = len(fila)
+    while fila and resta() > 12:
+        lote, fila = fila[:FAT_XML_LOTE], fila[FAT_XML_LOTE:]
+        d = _trans_chamar(cfg, FAT_CUSTOMER, amb, "xml", {"recnos": [n["bruto"]["recno"] for n in lote]},
+                          resta() - 3, fonte="TSCTSSREST")
+        por = {int(x.get("recno") or 0): x for x in d.get("notas") or []}
+        for n in lote:
+            x = por.get(n["bruto"]["recno"])
+            if x is None:      # o Protheus parou no tempo dele; volta na próxima leitura
+                continue
+            txt = _fat_xml_texto(x)
+            doc = {"sit": n["situacao"], "valor": n["valor"], "em": datetime.now(timezone.utc).isoformat()}
+            doc.update({"xml": txt} if txt else {"erro": (x.get("erro") or "O TSS não devolveu XML.")[:300]})
+            lidos, falhas = lidos + bool(txt), falhas + (not txt)
+            # Erro numa nova busca não apaga o XML que já estava guardado.
+            execute("""insert into totvs.fat_docs(col, id, data, updated_at, updated_by)
+                       values ('xml', %s, %s, now(), 'coleta') on conflict (col, id) do update set
+                       data = case when excluded.data ? 'xml' then excluded.data else fat_docs.data || excluded.data end,
+                       updated_at = now(), updated_by = 'coleta'""", (n["id"], json.dumps(doc, ensure_ascii=False)))
+    return {"pendentes": total - lidos - falhas, "lidos": lidos, "falhas": falhas}
 
 
 @app.route("/api/cron/coleta-notas", methods=["GET", "POST"])
@@ -17828,7 +17917,7 @@ def api_cron_coleta_notas():
             raise RuntimeError("leitura truncada pelo limite de linhas")
         return _aud_csv(d.get("csv") or "")
 
-    dados, erros, contratos = {}, {}, None
+    dados, erros, contratos, xmls = {}, {}, None, {}
     try:
         tabs = ", ".join(f"'{t}{s}'" for t in FAT_CAMPOS)
         cols = _fat_dicts(ler("SELECT DISTINCT TABLE_NAME AS T, COLUMN_NAME AS C FROM ALL_TAB_COLUMNS "
@@ -17859,6 +17948,14 @@ def api_cron_coleta_notas():
             "linhas": {k: len(v) for k, v in dados.items()}, "notas": len(notas),
             "campos_ausentes": {t: c for t, c in faltam.items() if c}}))
         _fat_gravar(notas, docs, FAT_DESDE)
+        # As notas já estão gravadas: falha no XML aparece no painel e não derruba a leitura.
+        try:
+            xmls = _fat_xml_coletar(cfg, amb, notas, lambda: MOV_CRON_ORCAMENTO_S - (time.time() - ini))
+        except (_TransErro, RuntimeError) as e:
+            xmls = {"erro": str(e)[:300]}
+        execute("""insert into totvs.fat_docs(col, id, data, updated_by) values ('sync','xml',%s,'coleta')
+                   on conflict (col, id) do update set data=excluded.data, updated_at=now()""",
+                (json.dumps({"em": datetime.now(timezone.utc).isoformat(), **xmls}, ensure_ascii=False),))
         if request.args.get("contratos") == "1":
             t0 = time.time()
             linhas = ler(_ctr_sql(s))
@@ -17880,7 +17977,7 @@ def api_cron_coleta_notas():
     _log_coleta(FAT_CUSTOMER, amb, "notas", ini, True, itens=len(notas),
                 linhas=sum(map(len, dados.values())), por="cron")
     return _json({"ok": True, "notas": len(notas), "linhas": {k: len(v) for k, v in dados.items()},
-                  "erros": erros, "contratos": contratos, "duracao_ms": int((time.time() - ini) * 1000)})
+                  "erros": erros, "xml": xmls, "contratos": contratos, "duracao_ms": int((time.time() - ini) * 1000)})
 
 
 if __name__ == "__main__":

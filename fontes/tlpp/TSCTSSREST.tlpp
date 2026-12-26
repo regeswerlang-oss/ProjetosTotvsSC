@@ -1,0 +1,384 @@
+#include "tlpp-core.th"
+#include "totvs.ch"
+
+/*/{Protheus.doc} TSCTSSREST
+REST que devolve o XML das notas de saída buscado no TSS, irmã do TSCMONITREST.
+SÓ LEITURA: lê a SF2 e chama os métodos de consulta do TSS, os mesmos que o
+DANFE (danfeii.prw) e o DANFSE (danfseii.prw) usam para imprimir.
+
+Rotas (mesmo prefixo do [HTTPURI] do TSCMONITREST, ex.: .../rest/tsctss):
+  GET  /tsctss/ping   identidade da base, entidade e URL do TSS
+  POST /tsctss/xml    XML das notas pedidas
+
+Corpo do /tsctss/xml, um dos dois:
+  recnos        lista de R_E_C_N_O_ da SF2 (máximo 30)
+  doc e serie   uma nota só, para teste manual
+
+Os XMLs voltam em Base64, byte a byte como o TSS devolveu. Assim não há
+conversão de acento no caminho, e a assinatura continua válida.
+
+O ambiente (produção ou homologação) é o do tpAmb do próprio XML.
+
+Segurança: header X-TSC-Token (ou "token" no corpo) = MV_TSCTOKN, o mesmo do
+TSCMONITREST. Sem o parâmetro preenchido a rota fica fechada.
+
+@type  namespace
+@author Consultoria TOTVS SC
+@since  26/12/2026
+@version 1.0
+/*/
+namespace tsc.tss
+
+#define VERSAO      "1.0"
+#define LIM_NOTAS   30
+#define SEG_MAX     25
+
+//------------------------------------------------------------------------------
+@Get("/tsctss/ping")
+User Function tscTsPing() as Logical
+    Local jResp := JsonObject():New() as Json
+    Local lTok  := tokenOk(tokenReq(Nil)) as Logical
+    Local cErro := "" as Character
+
+    jResp["ok"]          := .T.
+    jResp["fonte"]       := "TSCTSSREST"
+    jResp["versao"]      := VERSAO
+    jResp["environment"] := GetEnvServer()
+    jResp["empresa"]     := cEmpAnt
+    jResp["filial"]      := cFilAnt
+    jResp["token_ok"]    := lTok
+    If lTok
+        jResp["url_tss"]  := urlTss()
+        jResp["entidade"] := entidade(@cErro)
+        jResp["erro_tss"] := cErro
+    EndIf
+Return responde(200, jResp)
+
+//------------------------------------------------------------------------------
+@Post("/tsctss/xml")
+User Function tscTsXml() as Logical
+    Local jBody   := lerCorpo()
+    Local jResp   := Nil as Json
+    Local jNota   := Nil as Json
+    Local aNotas  := {} as Array
+    Local xRecnos := Nil
+    Local cIn     := "" as Character
+    Local cDoc    := "" as Character
+    Local cSerie  := "" as Character
+    Local cSql    := "" as Character
+    Local cQry    := "" as Character
+    Local cIdEnt  := "" as Character
+    Local cErro   := "" as Character
+    Local cMsg    := "" as Character
+    Local cUltima := "" as Character
+    Local nI      := 0 as Numeric
+    Local nPar    := 1 as Numeric
+    Local nIni    := Seconds() as Numeric
+    Local oStmt   := Nil as Object
+    Local oErr    := Nil as Object
+
+    If jBody == Nil
+        Return erro(400, "Corpo da requisição não é um JSON válido.")
+    EndIf
+    If !tokenOk(tokenReq(jBody))
+        Return erro(401, "Token recusado (X-TSC-Token <> MV_TSCTOKN, ou MV_TSCTOKN vazio).")
+    EndIf
+
+    xRecnos := jGet(jBody, "recnos", {})
+    cDoc    := AllTrim(cValToChar(jGet(jBody, "doc", "")))
+    cSerie  := AllTrim(cValToChar(jGet(jBody, "serie", "")))
+    If ValType(xRecnos) != "A"
+        Return erro(400, "recnos precisa ser uma lista de números.")
+    EndIf
+    If Len(xRecnos) > LIM_NOTAS
+        Return erro(400, "Máximo de " + cValToChar(LIM_NOTAS) + " notas por chamada.")
+    EndIf
+    // Só número entra no texto do SQL: nVal descarta qualquer outra coisa.
+    For nI := 1 To Len(xRecnos)
+        cIn += If(Empty(cIn), "", ",") + cValToChar(Int(nVal(xRecnos[nI])))
+    Next nI
+    If Empty(cIn) .And. Empty(cDoc)
+        Return erro(400, "Informe recnos ou doc e serie.")
+    EndIf
+
+    cIdEnt := entidade(@cErro)
+    If Empty(cIdEnt)
+        Return erro(502, "O TSS não devolveu a entidade da filial " + cFilAnt + ". " + cErro)
+    EndIf
+
+    cSql := "SELECT F2_FILIAL, F2_DOC, F2_SERIE, F2_CLIENTE, F2_LOJA, F2_ESPECIE, F2_EMISSAO, F2_FIMP, " + ;
+            "F2_CHVNFE, F2_NFELETR, F2_VALBRUT, SF2.R_E_C_N_O_ RECNO FROM " + RetSqlName("SF2") + " SF2 " + ;
+            "WHERE SF2.D_E_L_E_T_ = ' ' AND F2_FILIAL = ?"
+    If !Empty(cIn)
+        cSql += " AND SF2.R_E_C_N_O_ IN (" + cIn + ")"
+    Else
+        cSql += " AND F2_DOC = ? AND F2_SERIE = ?"
+    EndIf
+    cSql += " ORDER BY SF2.R_E_C_N_O_"
+
+    Try
+        oStmt := FWExecStatement():New(cSql)
+        oStmt:SetString(nPar++, xFilial("SF2"))
+        If Empty(cIn)
+            oStmt:SetString(nPar++, PadR(cDoc, TamSX3("F2_DOC")[1]))
+            oStmt:SetString(nPar++, PadR(cSerie, TamSX3("F2_SERIE")[1]))
+        EndIf
+        cQry := oStmt:OpenAlias()
+
+        // Se o tempo acabar, a nota que faltou não volta e o painel pede de novo.
+        While !(cQry)->(Eof()) .And. Len(aNotas) < LIM_NOTAS .And. decorrido(nIni) < SEG_MAX
+            cUltima := AllTrim((cQry)->F2_SERIE) + "/" + AllTrim((cQry)->F2_DOC)
+            jNota := JsonObject():New()
+            jNota["recno"]       := (cQry)->RECNO
+            jNota["filial"]      := (cQry)->F2_FILIAL
+            jNota["doc"]         := (cQry)->F2_DOC
+            jNota["serie"]       := (cQry)->F2_SERIE
+            jNota["cliente"]     := (cQry)->F2_CLIENTE
+            jNota["loja"]        := (cQry)->F2_LOJA
+            jNota["especie"]     := AllTrim((cQry)->F2_ESPECIE)
+            jNota["emissao"]     := (cQry)->F2_EMISSAO
+            jNota["situacao"]    := (cQry)->F2_FIMP
+            jNota["chave"]       := AllTrim((cQry)->F2_CHVNFE)
+            jNota["numero_nfse"] := AllTrim((cQry)->F2_NFELETR)
+            jNota["valor"]       := (cQry)->F2_VALBRUT
+            If jNota["especie"] == "SPED"
+                buscaNfe(jNota, cIdEnt)
+            Else
+                buscaNfse(jNota, cIdEnt)
+            EndIf
+            aAdd(aNotas, jNota)
+            (cQry)->(DbSkip())
+        EndDo
+        (cQry)->(DbCloseArea())
+        oStmt:Destroy()
+    Catch oErr
+        cMsg := "Falha na leitura" + If(Empty(cUltima), "", " da nota " + cUltima) + ": " + AllTrim(oErr:Description)
+    EndTry
+    If !Empty(cMsg)
+        Return erro(500, cMsg)
+    EndIf
+
+    jResp := JsonObject():New()
+    jResp["ok"]          := .T.
+    jResp["versao"]      := VERSAO
+    jResp["environment"] := GetEnvServer()
+    jResp["url_tss"]     := urlTss()
+    jResp["entidade"]    := cIdEnt
+    jResp["notas"]       := aNotas
+Return responde(200, jResp)
+
+/*/{Protheus.doc} buscaNfe
+XML da NF-e autorizada e do protocolo: método RETORNANOTASNX do NFeSBRA.
+O erro de uma nota fica na própria nota e não interrompe as demais.
+@type static function
+/*/
+Static Function buscaNfe(jNota as Json, cIdEnt as Character)
+    Local oWS   := Nil as Object
+    Local oErr  := Nil as Object
+    Local aRet  := {} as Array
+    Local cId   := "" as Character
+
+    Try
+        cId := idTss(jNota, "SPED", "55", "NFE")
+        oWS := WSNFeSBRA():New()
+        oWS:cUSERTOKEN       := "TOTVS"
+        oWS:cID_ENT          := cIdEnt
+        oWS:nDIASPARAEXCLUSAO := 0
+        oWS:_URL             := urlTss() + "/NFeSBRA.apw"
+        oWS:oWSNFEID         := NFESBRA_NFES2():New()
+        oWS:oWSNFEID:oWSNotas := NFESBRA_ARRAYOFNFESID2():New()
+        aAdd(oWS:oWSNFEID:oWSNotas:oWSNFESID2, NFESBRA_NFESID2():New())
+        aTail(oWS:oWSNFEID:oWSNotas:oWSNFESID2):cID := cId
+
+        If oWS:RETORNANOTASNX()
+            aRet := oWS:oWSRETORNANOTASNXRESULT:oWSNOTAS:oWSNFES5
+            If Len(aRet) > 0
+                jNota["protocolo"] := texto(aRet[1]:oWSNFE:cPROTOCOLO)
+                guarda(jNota, "xml", aRet[1]:oWSNFE:cXML)
+                guarda(jNota, "xml_prot", aRet[1]:oWSNFE:cXMLPROT)
+            Else
+                jNota["erro"] := "O TSS não tem a nota com o ID " + AllTrim(cId) + "."
+            EndIf
+        Else
+            jNota["erro"] := erroWs()
+        EndIf
+    Catch oErr
+        jNota["erro"] := "Falha ao consultar a NF-e no TSS: " + AllTrim(oErr:Description)
+    EndTry
+    oWS := Nil
+Return
+
+/*/{Protheus.doc} buscaNfse
+XMLs da NFS-e: método RETORNANFSE do NFSE001. O TSS guarda versões diferentes
+(DPS enviada, retorno da prefeitura, layout do ERP); vão todas as preenchidas.
+@type static function
+/*/
+Static Function buscaNfse(jNota as Json, cIdEnt as Character)
+    Local oWS   := Nil as Object
+    Local oRet  := Nil as Object
+    Local oErr  := Nil as Object
+    Local aRet  := {} as Array
+    Local cId   := "" as Character
+    Local cMun  := "" as Character
+
+    Try
+        cId  := idTss(jNota, "NFSE", "56", "NFSE")
+        cMun := AllTrim(FWSM0Util():GetSM0Data(cEmpAnt, cFilAnt, {"M0_CODMUN"})[1][2])
+        oWS  := WsNFSE001():New()
+        oWS:cUSERTOKEN        := "TOTVS"
+        oWS:cID_ENT           := cIdEnt
+        oWS:cCodMun           := cMun
+        oWS:_URL              := urlTss() + "/NFSE001.apw"
+        oWS:nDIASPARAEXCLUSAO := 0
+        oWS:oWSNFSEID:oWSNOTAS := NFSE001_ARRAYOFNFSESID1():New()
+        aAdd(oWS:oWSNFSEID:oWSNOTAS:oWSNFSESID1, NFSE001_NFSES1():New())
+        oWS:oWSNFSEID:oWSNOTAS:oWSNFSESID1[1]:cCODMUN        := cMun
+        oWS:oWSNFSEID:oWSNOTAS:oWSNFSESID1[1]:cID            := cId
+        oWS:oWSNFSEID:oWSNOTAS:oWSNFSESID1[1]:cXML           := ""
+        oWS:oWSNFSEID:oWSNOTAS:oWSNFSESID1[1]:cNFSECANCELADA := ""
+
+        If oWS:RETORNANFSE()
+            aRet := oWS:oWSRETORNANFSERESULT:oWSNOTAS:oWSNFSES5
+            If Len(aRet) > 0
+                oRet := aRet[1]
+                jNota["protocolo"] := texto(oRet:oWSNFE:cPROTOCOLO)
+                jNota["numero_tss"] := texto(oRet:cNUMNSE)
+                guarda(jNota, "xml_prot", oRet:oWSNFE:cXMLPROT)
+                guarda(jNota, "xml", oRet:oWSNFE:cXML)
+                guarda(jNota, "xml_erp", oRet:oWSNFE:cXMLERP)
+                guarda(jNota, "xml_ret", oRet:cXMLRETTSS)
+            Else
+                jNota["erro"] := "O TSS não tem a nota com o ID " + AllTrim(cId) + "."
+            EndIf
+        Else
+            jNota["erro"] := erroWs()
+        EndIf
+    Catch oErr
+        jNota["erro"] := "Falha ao consultar a NFS-e no TSS: " + AllTrim(oErr:Description)
+    EndTry
+    oWS := Nil
+Return
+
+/*/{Protheus.doc} idTss
+ID da nota no TSS. Nas versões novas quem monta é a spedTSSID, como no DANFE;
+sem ela vale o formato antigo, série + número.
+@type static function
+/*/
+Static Function idTss(jNota as Json, cEspecie as Character, cModelo as Character, cDocto as Character) as Character
+    Local cDoc := If(cModelo == "56", AllTrim(jNota["doc"]), jNota["doc"]) as Character
+    Local cId  := jNota["serie"] + cDoc as Character
+
+    If ExistFunc("spedTSSID")
+        cId := spedTSSID(cId, jNota["serie"], jNota["doc"], jNota["cliente"], jNota["loja"], "S", cEspecie, cModelo, cDocto, .F., .T.)
+    EndIf
+Return cId
+
+Static Function entidade(cErro as Character) as Character
+    Local cId  := "" as Character
+    Local oErr := Nil as Object
+
+    Try
+        cId := AllTrim(cValToChar(getCfgEntidade(@cErro)))
+    Catch oErr
+        cErro := AllTrim(oErr:Description)
+    EndTry
+Return cId
+
+Static Function urlTss() as Character
+Return AllTrim(cValToChar(SuperGetMV("MV_SPEDURL", .F., "")))
+
+Static Function erroWs() as Character
+    Local cMsg := texto(GetWscError(3)) as Character
+
+    If Empty(cMsg)
+        cMsg := texto(GetWscError(1))
+    EndIf
+Return "O TSS recusou a consulta. " + cMsg
+
+Static Function texto(xVal) as Character
+    If xVal == Nil
+        Return ""
+    EndIf
+Return AllTrim(cValToChar(xVal))
+
+Static Function guarda(jNota as Json, cChave as Character, xXml)
+    If ValType(xXml) == "C" .And. !Empty(xXml)
+        jNota[cChave] := Encode64(xXml)
+    EndIf
+Return
+
+Static Function decorrido(nIni as Numeric) as Numeric
+    Local nSeg := Seconds() - nIni as Numeric
+Return If(nSeg < 0, nSeg + 86400, nSeg)
+
+Static Function tokenReq(jBody as Json) as Character
+    Local jHead  := oRest:getHeaderRequest() as Json
+    Local aNomes := {} as Array
+    Local nI     := 0 as Numeric
+
+    If ValType(jHead) == "J"
+        aNomes := jHead:GetNames()
+        For nI := 1 To Len(aNomes)
+            If Upper(aNomes[nI]) == "X-TSC-TOKEN"
+                Return AllTrim(cValToChar(jHead[aNomes[nI]]))
+            EndIf
+        Next nI
+    EndIf
+    If ValType(jBody) == "J" .And. ValType(jBody["token"]) == "C"
+        Return AllTrim(jBody["token"])
+    EndIf
+Return ""
+
+Static Function tokenOk(cTok as Character) as Logical
+    Local cParam := AllTrim(cValToChar(SuperGetMV("MV_TSCTOKN", .F., ""))) as Character
+Return !Empty(cParam) .And. cParam == AllTrim(cTok)
+
+Static Function lerCorpo()
+    Local cBody := oRest:getBodyRequest() as Character
+    Local cDec  := "" as Character
+    Local jBody := JsonObject():New() as Json
+    Local xRet  := Nil
+
+    If Empty(cBody)
+        Return Nil
+    EndIf
+    cDec := DecodeUTF8(cBody)
+    If ValType(cDec) == "C"
+        cBody := cDec
+    EndIf
+    xRet := jBody:FromJson(cBody)
+    If ValType(xRet) == "C"
+        Return Nil
+    EndIf
+Return jBody
+
+Static Function jGet(jObj as Json, cChave as Character, xPad)
+    Local xVal := jObj[cChave]
+
+    If xVal == Nil
+        Return xPad
+    EndIf
+Return xVal
+
+Static Function nVal(xVal) as Numeric
+    If ValType(xVal) == "N"
+        Return xVal
+    EndIf
+Return Val(cValToChar(xVal))
+
+Static Function erro(nCode as Numeric, cMsg as Character) as Logical
+    Local jResp := JsonObject():New() as Json
+
+    jResp["ok"]   := .F.
+    jResp["erro"] := cMsg
+Return responde(nCode, jResp)
+
+Static Function responde(nCode as Numeric, jResp as Json) as Logical
+    Local cJson := jResp:ToJson() as Character
+    Local cUtf  := EncodeUTF8(cJson)
+
+    If ValType(cUtf) == "C"
+        cJson := cUtf
+    EndIf
+    oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=utf-8")
+Return oRest:setStatusResponse(nCode, cJson)
