@@ -7429,15 +7429,49 @@ def api_protheus_fase(customer, ambiente):
     erro, amb = _guarda_ambiente(customer, ambiente, escrita=True)
     if erro:
         return erro
+    return _fase_roda(customer, amb, request.get_json(silent=True) or {})
+
+
+# Clientes que a consulta sem sessão pode ler. Lista fechada de propósito: o
+# segredo do cron abre a base do cliente, e um cliente novo entra por decisão.
+CONSULTA_REST_CLIENTES = ("000348D0",)
+
+
+@app.post("/api/cron/consulta")
+def api_cron_consulta():
+    """Consulta avulsa, SÓ LEITURA, na REST da base, sem sessão do painel.
+
+        POST /api/cron/consulta   Authorization: Bearer <CRON_SECRET>
+        {"customer": "000348D0", "ambiente": "producao", "sql": "SELECT ...", "rotulo": "ct5"}
+
+    Chamada pelo pg_net do Supabase. A credencial do Protheus é decifrada aqui e
+    não sai daqui. O segredo só vale no cabeçalho: em ?secret= ele ficaria no log.
+    """
+    if not request.headers.get("Authorization") or not _cron_autorizado():
+        return _err(401, "CRON_SECRET inválido ou ausente.")
+    b = request.get_json(silent=True)
+    b = b if isinstance(b, dict) else {}
+    customer = str(b.get("customer") or "").strip().upper()
+    amb = _amb_path(str(b.get("ambiente") or ""))
+    if customer not in CONSULTA_REST_CLIENTES:
+        return _err(403, "Cliente não liberado para a consulta sem sessão.")
+    if not amb:
+        return _err(400, "Ambiente inválido — use 'producao' ou 'teste'.")
+    print(f"[consulta-rest] {customer}/{amb} rotulo={str(b.get('rotulo') or '')[:40]!r}")
+    return _fase_roda(customer, amb, b)
+
+
+def _fase_roda(customer, amb, b):
+    """Uma leitura no /tscmonit/query, com a trava de SELECT/WITH e os tetos.
+    Quem chama já autenticou."""
     cfg = _cfg_ambiente(customer, amb)
     if not cfg:
         return _err(404, f"Ambiente {amb} ainda não cadastrado para {customer}.")
     if not cfg.get("ativo"):
         return _err(409, f"Ambiente {amb} está inativo — reative antes de coletar.")
 
-    b = request.get_json(silent=True) or {}
-    sql = (b.get("sql") or "").strip()
-    rotulo = (b.get("rotulo") or "fase").strip()[:40]
+    sql = str(b.get("sql") or "").strip()
+    rotulo = str(b.get("rotulo") or "fase").strip()[:40]
     if not sql:
         return _err(400, f"Fase {rotulo} chegou sem SQL.")
     if len(sql.encode("utf-8")) > FASE_SQL_TETO:
