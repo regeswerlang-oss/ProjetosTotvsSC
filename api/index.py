@@ -17658,6 +17658,10 @@ FAT_CAMPOS = {
 FAT_TRIB = (("CBS", "cbs"), ("IBS", "ibs"), ("ISS", "iss"), ("IRR", "irrf"), ("IRF", "irrf"),
             ("INS", "inss"), ("CSL", "csll"), ("DIFAL", "difal"), ("ICM", "icms"), ("IPI", "ipi"),
             ("PIS", "pis"), ("COF", "cofins"))
+# Regras de retenção do Configurador da Dígitro (F2B_REGRA): o código não traz o nome do tributo.
+FAT_RET = {"S00101": "irrf", "S00102": "irrf", "S00103": "irrf", "S00112": "irrf",
+           "S00105": "F2_VALPIS", "S00108": "F2_VALPIS", "S00106": "F2_VALCOFI", "S00109": "F2_VALCOFI",
+           "S00104": "F2_VALCSLL", "S00107": "F2_VALCSLL"}
 
 
 def _fat_sel(campos, alias):
@@ -17779,16 +17783,17 @@ def _fat_montar(dados, tipo_plan=None):
         its = itens.get(chave(f, "F2"), [])
         t = {"iss": _fat_n(f.get("F2_VALISS")), "irrf": _fat_n(f.get("F2_VALIRRF")),
              "inss": _fat_n(f.get("F2_VALINSS")),
-             "csrf": round(sum(_fat_n(f.get(c)) for c in ("F2_VALPIS", "F2_VALCOFI", "F2_VALCSLL")), 2),
              "pis": _fat_n(f.get("F2_VALIMP6")), "cofins": _fat_n(f.get("F2_VALIMP5")),
              "icms": _fat_n(f.get("F2_VALICM")), "ipi": _fat_n(f.get("F2_VALIPI")),
              "difal": _fat_n(f.get("F2_DIFAL"))}
-        soma, outros, bruto_tg = {}, {}, []
+        soma, outros, bruto_tg, retg = {}, {}, [], {}
         for d in its:
             for g in trib.get(d.get("D2_IDTRIB"), []) if d.get("D2_IDTRIB") else []:
                 cod, vl = (g.get("F2D_TRIB") or "").upper(), _fat_n(g.get("F2D_VALOR"))
                 bruto_tg.append([cod, _fat_n(g.get("F2D_BASE")), _ctr_num(g.get("F2D_ALIQ")) or 0, vl])
                 k = next((v for p, v in FAT_TRIB if p in cod), None)
+                if cod in FAT_RET:
+                    retg[FAT_RET[cod]] = round(retg.get(FAT_RET[cod], 0) + vl, 2)
                 if k:
                     soma[k] = round(soma.get(k, 0) + vl, 2)
                 else:
@@ -17798,6 +17803,10 @@ def _fat_montar(dados, tipo_plan=None):
         for k, v in soma.items():
             if not t.get(k):
                 t[k] = v
+        # Retenções: cada tributo que a SF2 deixou zerado (a CSLL, em geral) vem do Configurador.
+        t["irrf"] = t["irrf"] or retg.get("irrf", 0)
+        t["csrf"] = round(sum(_fat_n(f.get(c)) or retg.get(c, 0)
+                              for c in ("F2_VALPIS", "F2_VALCOFI", "F2_VALCSLL")), 2)
         reciss = (f.get("F2_RECISS") or "").strip() in ("1", "S")
         if reciss and t["iss"]:
             t["issRet"] = t["iss"]
@@ -17810,7 +17819,13 @@ def _fat_montar(dados, tipo_plan=None):
         aliq = {round(float(_ctr_num(d.get("D2_ALQIMP6")) or 0), 2) for d in its}
         regime = ("C" if aliq == {0.65} else "N" if aliq == {1.65} else "Z" if aliq == {0.0} else
                   "M" if aliq else None)
-        valor = _fat_n(f.get("F2_VALBRUT"))
+        # Em parte das notas o F2_VALBRUT já vem sem as retenções. O valor da nota é o bruto:
+        # quando a diferença para itens + IPI é a própria retenção, ela volta para o valor.
+        valbrut = valor = _fat_n(f.get("F2_VALBRUT"))
+        ret = t["irrf"] + t["csrf"] + t["inss"] + t.get("issRet", 0)
+        cheio = round(sum(_fat_n(d.get("D2_TOTAL")) for d in its) + t["ipi"], 2)
+        if its and ret and abs(cheio - valbrut - ret) < 0.05:
+            valor = cheio
         serv = sorted({re.sub(r"\D", "", d.get("D2_CODISS") or "") for d in its} - {""})
         cfs = sorted({d.get("D2_CF") or "" for d in its} - {""})
         tipo = _fat_tipo(esp, serie, serv, cfs, tps)
@@ -17822,12 +17837,12 @@ def _fat_montar(dados, tipo_plan=None):
             "cliente": f.get("A1_NOME"), "uf": f.get("A1_EST"),
             "servico": "+".join(serv if tipo != "NF-e" else cfs) or None, "regime": regime,
             "situacao": _fat_situacao(f.get("F2_FIMP")), "valor": valor,
-            "liquido": round(valor - t["irrf"] - t["csrf"] - t["inss"] - t.get("issRet", 0), 2),
+            "liquido": round(valor - ret, 2),
             "contrato": "+".join(cts) or None, "planilha": "+".join(pls) or None,
             "competencia": f"{em[5:7]}/{em[:4]}" if em else None,
             "rps": f.get("F2_NFELETR") or None, "chave": f.get("F2_CHVNFE") or None, "trib": t,
             "bruto": {"especie": esp, "filial": f.get("F2_FILIAL"), "recno": int(_ctr_num(f.get("RECNO")) or 0),
-                      "tss": _fat_livro(livro.get(chave(f, "F2"))), "tribGen": bruto_tg,
+                      "tss": _fat_livro(livro.get(chave(f, "F2"))), "tribGen": bruto_tg, "valbrut": valbrut,
                       "itens": [{k[3:].lower(): d.get(k) for k in
                                  ("D2_ITEM", "D2_COD", "D2_TOTAL", "D2_TES", "D2_CF", "D2_PEDIDO",
                                   "D2_CODISS", "D2_CLASFIS", "D2_ALIQISS", "D2_ALQIMP5", "D2_ALQIMP6")

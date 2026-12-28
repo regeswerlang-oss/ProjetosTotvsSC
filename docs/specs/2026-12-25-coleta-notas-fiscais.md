@@ -83,3 +83,8 @@ com `erro_status` e o XML continua vindo.**
 
 Na mesma mudança: notas desde 01/11/2026, medições só da revisão atual do contrato e
 notas importadas à mão (`prt-xml-*`) deixam de ser marcadas como excluídas.
+
+**Retenções e valor (28/12/2026):** a retenção que a SF2 deixa zerada (em geral a CSLL) vem das
+regras S00101 a S00112 do Configurador (F2D). Em parte das notas o `F2_VALBRUT` já vem sem as
+retenções; `valor` guarda o bruto (itens + IPI) quando a diferença é exatamente a retenção, e o
+número original fica em `bruto.valbrut`.

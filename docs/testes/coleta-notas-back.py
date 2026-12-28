@@ -15,7 +15,7 @@ arv = ast.parse(src)
 FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
       '_fat_situacao', '_fat_tipo', '_fat_montar', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
       '_fat_xml_coletar', '_trans_url', '_fat_post'}
-VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_COLS', 'FAT_DO_XML',
+VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_RET', 'FAT_COLS', 'FAT_DO_XML',
        'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER', 'FAT_CONEXAO_S'}
 ns = {'re': re, 'base64': base64, 'json': json, 'datetime': datetime, 'timezone': timezone}
 for n in arv.body:
@@ -71,6 +71,18 @@ confere('contrato pelo pedido', a['contrato'] == '0001/2026', a['contrato'])
 confere('regime cumulativo', a['regime'] == 'C' and b['regime'] == 'N')
 confere('CSRF somada', a['trib']['csrf'] == 46.5, a['trib'])
 confere('ISS retido e líquido', a['trib']['issRet'] == 20 and a['liquido'] == 918.5, a['liquido'])
+# retenções: CSLL que só está no Configurador e F2_VALBRUT que já vem sem as retenções
+def _ret(bruto, ir, pis, cof, gen, ipi='0', total='1000'):
+    return ns['_fat_montar']({'SF2': [dict(nf, F2_DOC='9', F2_SERIE='997', F2_VALBRUT=bruto, F2_VALIRRF=ir, F2_VALPIS=pis, F2_VALCOFI=cof, F2_VALIPI=ipi)],
+        'SD2': [dict(it, D2_DOC='9', D2_SERIE='997', D2_TOTAL=total, D2_IDTRIB='R', D2_CODISS='99.04')],
+        'F2D': [dict(F2D_IDREL='R', F2D_TRIB=k, F2D_VALOR=v) for k, v in gen.items()]})[0]
+G = {'S00103': '15', 'S00107': '10', 'S00108': '6.5', 'S00109': '30'}
+for nome, x in (('líquido no VALBRUT', _ret('938.5', '15', '6.5', '30', G)), ('bruto no VALBRUT', _ret('1000', '15', '6.5', '30', G))):
+    confere(nome, (x['valor'], x['trib']['csrf'], x['liquido']) == (1000, 46.5, 938.5), (x['valor'], x['trib'], x['liquido']))
+x = _ret('10495', '480', '0', '0', {'S00112': '480'}, '975', '10000')
+confere('NF-e com IPI e IRRF', (x['valor'], x['liquido'], x['bruto']['valbrut']) == (10975, 10495, 10495), x)
+x = _ret('382.45', '0', '0', '0', {}, '0', '270')
+confere('diferença que não é retenção fica como está', x['valor'] == 382.45)
 confere('IBS/CBS do Configurador', a['trib']['cbs'] == 8.49 and a['trib']['ibs'] == 0.94)
 confere('tributo desconhecido aparece', a['trib']['outros'] == {'CPRB': 45.0}, a['trib'].get('outros'))
 confere('locação pelo tipo de planilha', b['tipo'] == 'Locação')
