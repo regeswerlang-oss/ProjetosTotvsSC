@@ -17874,6 +17874,21 @@ def _fat_gravar(notas, docs, desde):
 # do TSS. Aqui só guardamos o texto em fat_docs (col 'xml', id da nota); quem lê
 # bases, alíquotas e DIFAL é o lerXml do painel, para não haver dois leitores.
 FAT_XML_LOTE = 10
+FAT_CONEXAO_S = 5
+
+
+def _fat_post(sessao, url, resta, tmo, **kw):
+    """POST que desiste rápido de abrir a conexão e tenta de novo. A porta REST às
+    vezes não responde à abertura, e esperar o timeout cheio gastava o prazo da função.
+    Repetir é seguro: sem conexão, a consulta nem chegou ao Protheus."""
+    while True:
+        falta = resta()
+        if falta < 3:
+            raise RuntimeError("tempo da função esgotado: o Protheus não aceitou a conexão a tempo")
+        try:
+            return sessao.post(url, timeout=(min(FAT_CONEXAO_S, falta), min(tmo, falta)), **kw)
+        except requests.exceptions.ConnectTimeout:
+            continue
 
 
 def _fat_xml_texto(nota):
@@ -17986,19 +18001,18 @@ def api_cron_coleta_notas():
     except RuntimeError as e:
         return _err(500, str(e))
     s = _aud_sufixo(cfg)
+    sessao = requests.Session()     # reaproveita a conexão entre as consultas
 
     def ler(sql):
         if (m := _fase_sql_erro(sql)):
             raise RuntimeError(m)
-        resta = MOV_CRON_ORCAMENTO_S - (time.time() - ini)
-        if resta < 3:
-            raise RuntimeError("tempo da função esgotado")
-        r = requests.post(f"{cfg['url_rest']}/query",
-                          json={"token": tok, "tipo": "cadastros", "sql": sql,
-                                "limite": max(int(cfg.get("limite_linhas") or 50000), 50000)},
-                          headers=heads, auth=auth,
-                          params={"empresa": cfg.get("empresa") or "01", "filial": cfg.get("filial") or "01"},
-                          timeout=min(tmo, resta), verify=_verifica_tls(cfg))
+        r = _fat_post(sessao, f"{cfg['url_rest']}/query",
+                      lambda: MOV_CRON_ORCAMENTO_S - (time.time() - ini), tmo,
+                      json={"token": tok, "tipo": "cadastros", "sql": sql,
+                            "limite": max(int(cfg.get("limite_linhas") or 50000), 50000)},
+                      headers=heads, auth=auth,
+                      params={"empresa": cfg.get("empresa") or "01", "filial": cfg.get("filial") or "01"},
+                      verify=_verifica_tls(cfg))
         d = _json_da_resposta(r)
         if r.status_code >= 400 or not d.get("ok"):
             raise RuntimeError(d.get("erro") or f"HTTP {r.status_code}: {_trecho(r)}")
