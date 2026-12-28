@@ -31,7 +31,8 @@ A resposta traz contagens e erros, nunca dado de cliente.
   não casa com a tabela `FAT_TRIB` aparece em `trib.outros`.
 - Nota que some da SF2 vira `excluida`; nada é apagado.
 - Sem itens ou pedidos a coleta falha inteira, para não apagar contrato e regime.
-- Locação: planilha do tipo 007 ou série 999.
+- Tipo da nota (`_fat_tipo`): código de serviço 99.04 no item é locação e os demais códigos são
+  NFS-e. Sem código, vale espécie SPED = produto (NF-e) e planilha 007 ou série 999 = locação.
 
 Teste: `python3 docs/testes/coleta-notas-back.py`.
 

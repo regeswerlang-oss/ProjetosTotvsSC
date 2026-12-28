@@ -13,7 +13,7 @@ RAIZ = pathlib.Path(__file__).resolve().parents[2]
 src = (RAIZ / 'api' / 'index.py').read_text(encoding='utf-8')
 arv = ast.parse(src)
 FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
-      '_fat_situacao', '_fat_montar', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
+      '_fat_situacao', '_fat_tipo', '_fat_montar', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
       '_fat_xml_coletar', '_trans_url', '_fat_post'}
 VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_COLS', 'FAT_DO_XML',
        'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER', 'FAT_CONEXAO_S'}
@@ -75,6 +75,13 @@ confere('IBS/CBS do Configurador', a['trib']['cbs'] == 8.49 and a['trib']['ibs']
 confere('tributo desconhecido aparece', a['trib']['outros'] == {'CPRB': 45.0}, a['trib'].get('outros'))
 confere('locação pelo tipo de planilha', b['tipo'] == 'Locação')
 confere('situações', [x['situacao'] for x in (a, b, c)] == ['autorizada', 'rejeitada', 'pendente'])
+tp = ns['_fat_tipo']
+confere('tipo pelo código de serviço', [
+    tp('RPS', '997', ['9904'], ['6933'], set()), tp('RPS', '997', ['990401'], ['6933'], set()),
+    tp('RPS', '999', ['0107'], ['6933'], set()), tp('SPED', '998', ['0107'], ['6933'], set()),
+    tp('SPED', 'HM5', ['0107'], ['5102'], set()), tp('SPED', 'HM5', [], ['6107'], set()),
+    tp('', '900', [], ['6949'], set()), tp('RPS', '900', [], ['6933'], {'007'}), tp('RPS', '998', [], ['6933'], set())]
+    == ['Locação', 'Locação', 'NFS-e', 'NFS-e', 'NF-e', 'NF-e', 'NF-e', 'Locação', 'NFS-e'])
 confere('NF-e usa CFOP', c['tipo'] == 'NF-e' and c['servico'] == '5102')
 confere('cnpj só dígitos', a['cnpj'] == '11111111000111')
 confere('medição só da revisão atual', "CN9_REVATU = ' '" in sq['CND'])
@@ -109,7 +116,7 @@ mk = lambda i, sit='autorizada', tipo='NFS-e', rec=1: {
 tem = {'a': {'sit': 'autorizada', 'valor': '10.0'}, 'b': {'sit': 'transmitida', 'valor': '10'},
        'c': {'sit': 'autorizada', 'valor': '10', 'erro': 'x'}, 'h': {'sit': 'rejeitada', 'valor': '10'}}
 fila = [n['id'] for n in ns['_fat_xml_faltam'](
-    [mk('a'), mk('c'), mk('b'), mk('d'), mk('e', 'pendente'), mk('f', tipo='Locação'), mk('g', rec=0), mk('h', 'rejeitada')], tem)]
+    [mk('a'), mk('c'), mk('b'), mk('d'), mk('e', 'pendente'), mk('f', 'pendente', tipo='Locação'), mk('g', rec=0), mk('h', 'rejeitada')], tem)]
 confere('fila do XML', fila == ['d', 'c', 'b', 'h'], fila)
 gravados, pedidos = {}, []
 
