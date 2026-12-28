@@ -17746,6 +17746,18 @@ def _fat_livro(r):
                               ("prot", r.get("F3_PROTOC"))) if v}
 
 
+def _fat_tipo(esp, serie, serv, cfs, tps):
+    """Produto (NF-e), NFS-e ou Locação. A locação também sai como NFS-e, então quem
+    separa é o código de serviço do item: 99.04 é locação de bens móveis. Só sem código
+    valem a série e o tipo da planilha do contrato."""
+    so_serv = bool(cfs) and all(c.endswith("933") for c in cfs)
+    if (esp == "SPED" and not (serv and so_serv)) or (not esp and not serv and cfs and not so_serv):
+        return "NF-e"
+    if serv:
+        return "Locação" if any(c.startswith("9904") for c in serv) else "NFS-e"
+    return "Locação" if serie == "999" or tps == {"007"} else "NFS-e"
+
+
 def _fat_montar(dados, tipo_plan=None):
     """Linhas cruas → notas no formato de totvs.fat_notas. Função pura (testável).
     tipo_plan = {contrato: {tipos de planilha}} da última coleta de contratos."""
@@ -17795,14 +17807,13 @@ def _fat_montar(dados, tipo_plan=None):
         pls = sorted({(ped.get((d.get("D2_FILIAL"), d.get("D2_PEDIDO"))) or {}).get("C5_MDPLANI") or "" for d in its} - {""})
         tps = set().union(*[(tipo_plan or {}).get(c, set()) for c in cts]) if cts else set()
         esp, serie = (f.get("F2_ESPECIE") or "").upper(), (f.get("F2_SERIE") or "").strip()
-        tipo = ("NF-e" if esp == "SPED" else
-                "Locação" if serie == "999" or tps == {"007"} else "NFS-e")
         aliq = {round(float(_ctr_num(d.get("D2_ALQIMP6")) or 0), 2) for d in its}
         regime = ("C" if aliq == {0.65} else "N" if aliq == {1.65} else "Z" if aliq == {0.0} else
                   "M" if aliq else None)
         valor = _fat_n(f.get("F2_VALBRUT"))
         serv = sorted({re.sub(r"\D", "", d.get("D2_CODISS") or "") for d in its} - {""})
         cfs = sorted({d.get("D2_CF") or "" for d in its} - {""})
+        tipo = _fat_tipo(esp, serie, serv, cfs, tps)
         em = _fat_dt(f.get("F2_EMISSAO"))
         notas.append({
             "id": "prt-" + "-".join(re.sub(r"\W", "", x) or "0" for x in chave(f, "F2")),
@@ -17944,7 +17955,7 @@ def _fat_xml_faltam(notas, tem):
     muda sem a SF2 mudar."""
     fila = []
     for n in notas:
-        if not n["bruto"].get("recno") or n["situacao"] == "pendente" or n["tipo"] == "Locação":
+        if not n["bruto"].get("recno") or n["situacao"] == "pendente":
             continue
         d = tem.get(n["id"])
         if d and not d.get("erro") and d.get("sit") == n["situacao"] and float(d.get("valor") or 0) == n["valor"] \
