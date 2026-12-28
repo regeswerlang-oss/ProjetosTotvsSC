@@ -7,15 +7,16 @@
 # líquido, tipo (NF-e, NFS-e, locação) e situação. Dados fictícios.
 import ast, base64, json, pathlib, re
 from datetime import datetime, timezone
+from types import SimpleNamespace as NS
 
 RAIZ = pathlib.Path(__file__).resolve().parents[2]
 src = (RAIZ / 'api' / 'index.py').read_text(encoding='utf-8')
 arv = ast.parse(src)
 FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
       '_fat_situacao', '_fat_montar', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
-      '_fat_xml_coletar', '_trans_url'}
+      '_fat_xml_coletar', '_trans_url', '_fat_post'}
 VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_COLS', 'FAT_DO_XML',
-       'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER'}
+       'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER', 'FAT_CONEXAO_S'}
 ns = {'re': re, 'base64': base64, 'json': json, 'datetime': datetime, 'timezone': timezone}
 for n in arv.body:
     if (isinstance(n, ast.FunctionDef) and n.name in FN) or (
@@ -129,5 +130,33 @@ confere('sem tempo não chama', ns['_fat_xml_coletar']({}, 'producao', [mk('z')]
 u = {'url_rest': 'https://x/rest/tscmonit'}
 confere('URL dos fontes', ns['_trans_url'](u) == 'https://x/rest/tsctrans'
         and ns['_trans_url'](u, 'TSCTSSREST') == 'https://x/rest/tsctss')
+
+
+class SemConexao(Exception):
+    pass
+
+
+class Sessao:
+    def __init__(self, falhas):
+        self.falhas, self.prazos, self.relogio = falhas, [], 48
+
+    def post(self, url, timeout, **kw):
+        self.prazos.append(timeout)
+        if len(self.prazos) <= self.falhas:
+            self.relogio -= timeout[0]
+            raise SemConexao()
+        return 'resposta'
+
+
+ns['requests'] = NS(exceptions=NS(ConnectTimeout=SemConexao))
+ses = Sessao(2)
+confere('conexão recusada tenta de novo', ns['_fat_post'](ses, 'u', lambda: ses.relogio, 45, json={}) == 'resposta'
+        and ses.prazos == [(5, 45), (5, 43), (5, 38)], ses.prazos)
+ses = Sessao(99)
+try:
+    ns['_fat_post'](ses, 'u', lambda: ses.relogio, 45)
+    confere('desiste no prazo da função', False)
+except RuntimeError as e:
+    confere('desiste no prazo da função', 'não aceitou a conexão' in str(e) and len(ses.prazos) == 10, ses.prazos)
 print(f'{ok} ok, {falhou} falhou')
 raise SystemExit(1 if falhou else 0)
