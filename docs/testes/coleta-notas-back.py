@@ -12,7 +12,7 @@ RAIZ = pathlib.Path(__file__).resolve().parents[2]
 src = (RAIZ / 'api' / 'index.py').read_text(encoding='utf-8')
 arv = ast.parse(src)
 FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
-      '_fat_situacao', '_fat_montar', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
+      '_fat_situacao', '_fat_montar', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
       '_fat_xml_coletar', '_trans_url'}
 VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_COLS', 'FAT_DO_XML',
        'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER'}
@@ -35,7 +35,7 @@ def confere(nome, cond, extra=None):
 
 
 sq = ns['_fat_sqls']('010', ns['FAT_CAMPOS'], '20261101')
-confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SC5', 'CND', 'SF1', 'SE5', 'CT2'}, set(sq))
+confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SF3', 'SC5', 'CND', 'SF1', 'SE5', 'CT2'}, set(sq))
 for k, v in sq.items():
     confere(f'{k} só leitura', ns['_fase_sql_erro'](v) is None, ns['_fase_sql_erro'](v))
     confere(f'{k} sem deletados', "D_E_L_E_T_ = ' '" in v)
@@ -62,6 +62,8 @@ dados = {
             dict(F2D_IDREL='X1', F2D_TRIB='IBSEST', F2D_VALOR='0.94', F2D_ALIQ='0.1', F2D_BASE='943.5'),
             dict(F2D_IDREL='X1', F2D_TRIB='CPRB', F2D_VALOR='45', F2D_ALIQ='4.5', F2D_BASE='1000')],
 }
+dados['SF3'] = [dict(F3_FILIAL='0101', F3_NFISCAL='000000044', F3_SERIE='1', F3_CLIEFOR='000001', F3_LOJA='01',
+                     F3_CODRET=x, F3_DESCRET=y) for x, y in (('', ''), ('E1235', 'indDest inválido'), ('', ''))]
 a, b, c = ns['_fat_montar'](dados, {'0002/2026': {'007'}})
 confere('número sem zeros', a['numero'] == '43')
 confere('contrato pelo pedido', a['contrato'] == '0001/2026', a['contrato'])
@@ -79,6 +81,20 @@ confere('recno da SF2', 'F2.R_E_C_N_O_ AS RECNO' in sq['SF2'])
 confere('releitura preserva o XML', 'then fat_notas.chave else excluded.chave' in ns['_fat_set']()
         and 'contrato=excluded.contrato' in ns['_fat_set']())
 
+# status e rejeições
+confere('rejeição do livro fiscal', b['bruto']['tss'] == {'cod': 'E1235', 'msg': 'indDest inválido'}, b['bruto']['tss'])
+confere('código da NF-e', ns['_fat_livro']({'F3_CODRSEF': '100', 'F3_CODRET': 'M'}) == {'cod': '100'})
+confere('M não é código', ns['_fat_livro']({'F3_CODRET': 'M'}) == {})
+confere('sem retorno', a['bruto']['tss'] == {})
+mon = ns['_fat_monitor']
+m1 = mon({'monitor': {'OWSMONITORNFE': [{'CID': '1', 'CRECOMENDACAO': '014 - NFe não autorizada', 'OWSERRO': {'OWSLOTENFE': [
+    {'CCODENVLOTE': '103', 'CMSGENVLOTE': 'Lote recebido', 'CCODRETNFE': '778', 'CMSGRETNFE': 'NCM inexistente'}]}}]}})
+confere('monitor NF-e', m1 == {'rec': '014 - NFe não autorizada',
+                               'erros': [['103', 'Lote recebido'], ['778', 'NCM inexistente']]}, m1)
+m2 = mon({'monitor': {'X': [{'OWSERRO': [{'CCODIGO': 'E1235', 'CMENSAGEM': 'indDest'}, {'CCODIGO': '', 'CMENSAGEM': ''}]}]}})
+confere('monitor NFS-e', m2['erros'] == [['E1235', 'indDest']], m2)
+confere('falha do monitor', mon({'erro_status': 'x'})['falha'] == 'x')
+
 # XML do TSS
 b64 = lambda s, e='utf-8': base64.b64encode(s.encode(e)).decode()
 tx = ns['_fat_xml_texto']
@@ -90,10 +106,10 @@ confere('sem XML', tx({'erro': 'x'}) == '')
 mk = lambda i, sit='autorizada', tipo='NFS-e', rec=1: {
     'id': i, 'situacao': sit, 'tipo': tipo, 'valor': 10.0, 'bruto': {'recno': rec}}
 tem = {'a': {'sit': 'autorizada', 'valor': '10.0'}, 'b': {'sit': 'transmitida', 'valor': '10'},
-       'c': {'sit': 'autorizada', 'valor': '10', 'erro': 'x'}}
+       'c': {'sit': 'autorizada', 'valor': '10', 'erro': 'x'}, 'h': {'sit': 'rejeitada', 'valor': '10'}}
 fila = [n['id'] for n in ns['_fat_xml_faltam'](
-    [mk('a'), mk('c'), mk('b'), mk('d'), mk('e', 'pendente'), mk('f', tipo='Locação'), mk('g', rec=0)], tem)]
-confere('fila do XML', fila == ['b', 'd', 'c'], fila)
+    [mk('a'), mk('c'), mk('b'), mk('d'), mk('e', 'pendente'), mk('f', tipo='Locação'), mk('g', rec=0), mk('h', 'rejeitada')], tem)]
+confere('fila do XML', fila == ['d', 'c', 'b', 'h'], fila)
 gravados, pedidos = {}, []
 
 
@@ -103,7 +119,7 @@ def chamar(cfg, cust, amb, rota, corpo, tmo, fonte=''):
                       for r in corpo['recnos'] if r != 5]}
 
 
-ns.update(q=lambda *a: [], execute=lambda sql, p: gravados.update({p[0]: json.loads(p[1])}), _trans_chamar=chamar)
+ns.update(q=lambda *a: [], execute=lambda sql, p: gravados.update({p[0]: json.loads(p[1])}) if sql.lstrip().startswith('insert') else None, _trans_chamar=chamar)
 tot = ns['_fat_xml_coletar']({}, 'producao', [mk(f'n{i}', rec=i) for i in range(1, 13)], lambda: 40)
 confere('lotes de 10', [len(p[1]) for p in pedidos] == [10, 2] and pedidos[0][::2] == ('xml', 'TSCTSSREST'), pedidos)
 confere('contagem do XML', tot == {'pendentes': 1, 'lidos': 10, 'falhas': 1}, tot)

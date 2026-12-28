@@ -8,7 +8,7 @@ DANFE (danfeii.prw) e o DANFSE (danfseii.prw) usam para imprimir.
 
 Rotas (mesmo prefixo do [HTTPURI] do TSCMONITREST, ex.: .../rest/tsctss):
   GET  /tsctss/ping   identidade da base, entidade e URL do TSS
-  POST /tsctss/xml    XML das notas pedidas
+  POST /tsctss/xml    XML, status e rejeições das notas pedidas
 
 Corpo do /tsctss/xml, um dos dois:
   recnos        lista de R_E_C_N_O_ da SF2 (máximo 30)
@@ -25,11 +25,11 @@ TSCMONITREST. Sem o parâmetro preenchido a rota fica fechada.
 @type  namespace
 @author Consultoria TOTVS SC
 @since  26/12/2026
-@version 1.0
+@version 1.1 - status da transmissão e rejeições (monitor do TSS)
 /*/
 namespace tsc.tss
 
-#define VERSAO      "1.0"
+#define VERSAO      "1.1"
 #define LIM_NOTAS   30
 #define SEG_MAX     25
 
@@ -143,8 +143,10 @@ User Function tscTsXml() as Logical
             jNota["valor"]       := (cQry)->F2_VALBRUT
             If jNota["especie"] == "SPED"
                 buscaNfe(jNota, cIdEnt)
+                statusNfe(jNota, cIdEnt)
             Else
                 buscaNfse(jNota, cIdEnt)
+                statusNfse(jNota, cIdEnt)
             EndIf
             aAdd(aNotas, jNota)
             (cQry)->(DbSkip())
@@ -258,6 +260,100 @@ Static Function buscaNfse(jNota as Json, cIdEnt as Character)
     EndTry
     oWS := Nil
 Return
+
+/*/{Protheus.doc} statusNfe
+Status da NF-e no TSS (recomendação e retornos da SEFAZ): método MONITORFAIXA,
+o mesmo da tela de monitor da SPEDNFE. Só consulta, não atualiza a SF2 nem a SF3.
+@type static function
+/*/
+Static Function statusNfe(jNota as Json, cIdEnt as Character)
+    Local oWS  := Nil as Object
+    Local oErr := Nil as Object
+    Local cId  := "" as Character
+
+    Try
+        cId := idTss(jNota, "SPED", "55", "NFE")
+        oWS := WSNFeSBRA():New()
+        oWS:cUSERTOKEN := "TOTVS"
+        oWS:cID_ENT    := cIdEnt
+        oWS:_URL       := urlTss() + "/NFeSBRA.apw"
+        oWS:cIdInicial := cId
+        oWS:cIdFinal   := cId
+        If oWS:MONITORFAIXA()
+            jNota["monitor"] := paraJson(oWS:oWSMONITORFAIXARESULT, 0)
+        Else
+            jNota["erro_status"] := erroWs()
+        EndIf
+    Catch oErr
+        jNota["erro_status"] := "Falha ao consultar o status da NF-e no TSS: " + AllTrim(oErr:Description)
+    EndTry
+    oWS := Nil
+Return
+
+/*/{Protheus.doc} statusNfse
+Status da NFS-e no TSS e erros da prefeitura: método MONITORFAIXA do NFSE001.
+@type static function
+/*/
+Static Function statusNfse(jNota as Json, cIdEnt as Character)
+    Local oWS  := Nil as Object
+    Local oErr := Nil as Object
+    Local cId  := "" as Character
+
+    Try
+        cId := idTss(jNota, "NFSE", "56", "NFSE")
+        oWS := WsNFSE001():New()
+        oWS:cUSERTOKEN := "TOTVS"
+        oWS:cID_ENT    := cIdEnt
+        oWS:cCodMun    := AllTrim(FWSM0Util():GetSM0Data(cEmpAnt, cFilAnt, {"M0_CODMUN"})[1][2])
+        oWS:_URL       := urlTss() + "/NFSE001.apw"
+        oWS:cIdInicial := cId
+        oWS:cIdFinal   := cId
+        If oWS:MONITORFAIXA()
+            jNota["monitor"] := paraJson(oWS:oWSMONITORFAIXARESULT, 0)
+        Else
+            jNota["erro_status"] := erroWs()
+        EndIf
+    Catch oErr
+        jNota["erro_status"] := "Falha ao consultar o status da NFS-e no TSS: " + AllTrim(oErr:Description)
+    EndTry
+    oWS := Nil
+Return
+
+/*/{Protheus.doc} paraJson
+Copia o retorno do TSS para JSON com os nomes que vierem. Assim a rota não
+depende da versão do client: quem separa código e mensagem é o painel.
+@type static function
+/*/
+Static Function paraJson(xVal, nNivel as Numeric)
+    Local aDados := {} as Array
+    Local xRet   := Nil
+    Local nI     := 0 as Numeric
+
+    If nNivel > 6
+        Return Nil
+    EndIf
+    Do Case
+        Case ValType(xVal) == "O"
+            xRet   := JsonObject():New()
+            aDados := ClassDataArr(xVal)
+            For nI := 1 To Len(aDados)
+                If ValType(aDados[nI][2]) $ "OACNDL"
+                    xRet[Upper(aDados[nI][1])] := paraJson(aDados[nI][2], nNivel + 1)
+                EndIf
+            Next nI
+        Case ValType(xVal) == "A"
+            xRet := {}
+            For nI := 1 To Len(xVal)
+                aAdd(xRet, paraJson(xVal[nI], nNivel + 1))
+            Next nI
+        Case ValType(xVal) == "D"
+            xRet := DToS(xVal)
+        Case ValType(xVal) == "C"
+            xRet := AllTrim(xVal)
+        Otherwise
+            xRet := xVal
+    EndCase
+Return xRet
 
 /*/{Protheus.doc} idTss
 ID da nota no TSS. Nas versões novas quem monta é a spedTSSID, como no DANFE;

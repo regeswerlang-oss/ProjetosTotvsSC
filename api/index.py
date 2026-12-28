@@ -17640,6 +17640,8 @@ FAT_CAMPOS = {
     "SD2": ["D2_FILIAL", "D2_DOC", "D2_SERIE", "D2_CLIENTE", "D2_LOJA", "D2_ITEM", "D2_COD",
             "D2_TOTAL", "D2_TES", "D2_CF", "D2_PEDIDO", "D2_CODISS", "D2_CLASFIS", "D2_IDTRIB",
             "D2_ALIQISS", "D2_ALQIMP5", "D2_ALQIMP6", "D2_PICM", "D2_IPI"],
+    "SF3": ["F3_FILIAL", "F3_NFISCAL", "F3_SERIE", "F3_CLIEFOR", "F3_LOJA", "F3_CODRSEF",
+            "F3_DESCRET", "F3_CODRET", "F3_PROTOC"],
     "SC5": ["C5_FILIAL", "C5_NUM", "C5_EMISSAO", "C5_CLIENTE", "C5_LOJACLI", "C5_NOTA", "C5_SERIE",
             "C5_MDCONTR", "C5_MDPLANI", "C5_MDNUMED"],
     "CND": ["CND_FILIAL", "CND_CONTRA", "CND_NUMMED", "CND_NUMPLA", "CND_COMPET", "CND_PEDIDO",
@@ -17692,6 +17694,13 @@ def _fat_sqls(s, tem, desde):
                 out["F2D"] = (f"SELECT {_fat_sel(tem['F2D'], 'TG')} {base}"
                               f"JOIN F2D{s} TG ON TG.D_E_L_E_T_ = ' ' AND TG.F2D_IDREL = D2.D2_IDTRIB "
                               f"{onde} AND D2.D2_IDTRIB <> ' '")
+        if ok("SF3", "F3_NFISCAL", "F3_SERIE", "F3_CLIEFOR", "F3_LOJA", "F3_CODRSEF"):
+            # O monitor padrão do Protheus grava aqui o código e a mensagem do retorno da
+            # SEFAZ ou da prefeitura. É o status sem depender de fonte compilado.
+            out["SF3"] = (f"SELECT DISTINCT {_fat_sel(tem['SF3'], 'F3')} FROM SF2{s} F2 JOIN SF3{s} F3 "
+                          f"ON F3.D_E_L_E_T_ = ' ' AND F3.F3_FILIAL = F2.F2_FILIAL AND F3.F3_NFISCAL = F2.F2_DOC "
+                          f"AND F3.F3_SERIE = F2.F2_SERIE AND F3.F3_CLIEFOR = F2.F2_CLIENTE AND F3.F3_LOJA = F2.F2_LOJA "
+                          f"WHERE F2.D_E_L_E_T_ = ' ' AND F2.F2_EMISSAO >= '{desde}'")
     if ok("SC5", "C5_NUM", "C5_EMISSAO", "C5_MDCONTR"):
         out["SC5"] = (f"SELECT {_fat_sel(tem['SC5'], 'C5')}, (SELECT SUM(C6.C6_VALOR) FROM SC6{s} C6 "
                       f"WHERE C6.D_E_L_E_T_ = ' ' AND C6.C6_FILIAL = C5.C5_FILIAL AND C6.C6_NUM = C5.C5_NUM) AS VALOR "
@@ -17730,10 +17739,22 @@ def _fat_situacao(fimp):
         (fimp or "").strip().upper(), "pendente")
 
 
+def _fat_livro(r):
+    r = r or {}
+    ret = r.get("F3_CODRET") or ""   # NFS-e; na NF-e o monitor grava só um "M" aqui
+    return {k: v for k, v in (("cod", r.get("F3_CODRSEF") or (ret if len(ret) > 1 else "")), ("msg", r.get("F3_DESCRET")),
+                              ("prot", r.get("F3_PROTOC"))) if v}
+
+
 def _fat_montar(dados, tipo_plan=None):
     """Linhas cruas → notas no formato de totvs.fat_notas. Função pura (testável).
     tipo_plan = {contrato: {tipos de planilha}} da última coleta de contratos."""
-    itens, trib, ped = {}, {}, {}
+    itens, trib, ped, livro = {}, {}, {}, {}
+    for r in dados.get("SF3", ()):
+        k = tuple(r.get(c) or "" for c in ("F3_FILIAL", "F3_NFISCAL", "F3_SERIE", "F3_CLIEFOR", "F3_LOJA"))
+        # Uma linha por CFOP e alíquota: vale a que tem o retorno preenchido.
+        if k not in livro or r.get("F3_CODRSEF") or r.get("F3_DESCRET"):
+            livro[k] = r
     for g in dados.get("F2D", ()):
         trib.setdefault(g.get("F2D_IDREL"), []).append(g)
     for p in dados.get("SC5", ()):
@@ -17795,7 +17816,7 @@ def _fat_montar(dados, tipo_plan=None):
             "competencia": f"{em[5:7]}/{em[:4]}" if em else None,
             "rps": f.get("F2_NFELETR") or None, "chave": f.get("F2_CHVNFE") or None, "trib": t,
             "bruto": {"especie": esp, "filial": f.get("F2_FILIAL"), "recno": int(_ctr_num(f.get("RECNO")) or 0),
-                      "tribGen": bruto_tg,
+                      "tss": _fat_livro(livro.get(chave(f, "F2"))), "tribGen": bruto_tg,
                       "itens": [{k[3:].lower(): d.get(k) for k in
                                  ("D2_ITEM", "D2_COD", "D2_TOTAL", "D2_TES", "D2_CF", "D2_PEDIDO",
                                   "D2_CODISS", "D2_CLASFIS", "D2_ALIQISS", "D2_ALQIMP5", "D2_ALQIMP6")
@@ -17818,7 +17839,9 @@ def _fat_set():
             else f"{c}=excluded.{c}" for c in FAT_COLS[1:]]
     return ", ".join(cols + [
         f"trib=case when {FAT_TEM_XML} then excluded.trib || fat_notas.trib else excluded.trib end",
-        f"bruto=case when {FAT_TEM_XML} then fat_notas.bruto || excluded.bruto else excluded.bruto end"])
+        # `monitor` vem do TSS, não da SF2: atravessa a releitura.
+        f"bruto=case when {FAT_TEM_XML} then fat_notas.bruto || excluded.bruto else "
+        "jsonb_strip_nulls(jsonb_build_object('monitor', fat_notas.bruto->'monitor')) || excluded.bruto end"])
 
 
 def _fat_gravar(notas, docs, desde):
@@ -17874,17 +17897,45 @@ def _fat_xml_texto(nota):
     return xs[0] if xs else ""
 
 
+def _fat_monitor(nota):
+    """Retorno do monitor do TSS → {rec, erros: [[código, mensagem]]}. Os nomes mudam entre
+    NF-e (CCODRETNFE/CMSGRETNFE) e NFS-e (CCODIGO/CMENSAGEM), então casa pelo padrão."""
+    out = {"rec": "", "erros": []}
+
+    def anda(x):
+        if isinstance(x, list):
+            for y in x:
+                anda(y)
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                if k == "CRECOMENDACAO" and v:
+                    out["rec"] = str(v)[:300]
+                elif k.startswith("CCOD"):
+                    msg = x.get("CMENSAGEM") if k == "CCODIGO" else x.get(k.replace("CCOD", "CMSG", 1))
+                    par = [str(v or "")[:20], str(msg or "")[:500]]
+                    if msg and par not in out["erros"]:
+                        out["erros"].append(par)
+                elif isinstance(v, (dict, list)):
+                    anda(v)
+    anda(nota.get("monitor"))
+    if nota.get("erro_status"):
+        out["falha"] = str(nota["erro_status"])[:300]
+    return out
+
+
 def _fat_xml_faltam(notas, tem):
     """Notas sem XML guardado, ou que mudaram de situação ou valor desde a última
-    busca. As que já deram erro vão para o fim da fila."""
+    busca. No fim da fila, as que já deram erro e as não autorizadas, porque a rejeição
+    muda sem a SF2 mudar."""
     fila = []
     for n in notas:
         if not n["bruto"].get("recno") or n["situacao"] == "pendente" or n["tipo"] == "Locação":
             continue
         d = tem.get(n["id"])
-        if d and not d.get("erro") and d.get("sit") == n["situacao"] and float(d.get("valor") or 0) == n["valor"]:
+        if d and not d.get("erro") and d.get("sit") == n["situacao"] and float(d.get("valor") or 0) == n["valor"] \
+                and n["situacao"] == "autorizada":
             continue
-        fila.append((bool(d and d.get("erro")), n))
+        fila.append((bool(d), n))
     return [n for _, n in sorted(fila, key=lambda x: x[0])]
 
 
@@ -17910,8 +17961,12 @@ def _fat_xml_coletar(cfg, amb, notas, resta):
             # Erro numa nova busca não apaga o XML que já estava guardado.
             execute("""insert into totvs.fat_docs(col, id, data, updated_at, updated_by)
                        values ('xml', %s, %s, now(), 'coleta') on conflict (col, id) do update set
-                       data = case when excluded.data ? 'xml' then excluded.data else fat_docs.data || excluded.data end,
+                       data = case when excluded.data ? 'xml' and excluded.data->>'xml' is distinct from fat_docs.data->>'xml'
+                                   then excluded.data else (fat_docs.data - 'erro') || excluded.data end,
                        updated_at = now(), updated_by = 'coleta'""", (n["id"], json.dumps(doc, ensure_ascii=False)))
+            if x.get("monitor") or x.get("erro_status"):
+                execute("update totvs.fat_notas set bruto = bruto || jsonb_build_object('monitor', %s::jsonb) where id = %s",
+                        (json.dumps(_fat_monitor(x), ensure_ascii=False), n["id"]))
     return {"pendentes": total - lidos - falhas, "lidos": lidos, "falhas": falhas}
 
 

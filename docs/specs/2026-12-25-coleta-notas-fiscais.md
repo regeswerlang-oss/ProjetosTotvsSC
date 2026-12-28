@@ -55,7 +55,21 @@ banco do Protheus, então SQL não alcança.
 - Quem lê o XML é o painel (`lerXml`); a releitura da SF2 não desfaz o que veio dele.
 - O ambiente sai do `tpAmb` do XML, não do parâmetro.
 
-**Situação em 26/12/2026: fonte não compilado nem chamado em ambiente nenhum.**
+## Status e rejeições (28/12/2026)
+
+- Sem compilar nada: a coleta lê na SF3 o que o monitor padrão grava (`F3_CODRSEF` na
+  NF-e, `F3_CODRET` na NFS-e, `F3_DESCRET`, `F3_PROTOC`) e guarda em `bruto.tss`. Só tem
+  valor depois que alguém, ou o job, passou pelo monitor.
+- Com o `TSCTSSREST` 1.1: `MONITORFAIXA` nota a nota, em `bruto.monitor`
+  (`rec`, `erros: [[código, mensagem]]`, `falha`). Nota não autorizada é relida sempre.
+- REST padrão que entregue XML e status: pesquisa em aberto no TDN (as páginas não abrem
+  da nuvem). Candidata: "DT Download da Danfe (padrão) + XML", pageId 818454756. Se
+  servir, substitui o TSCTSSREST.
+- O uso dos campos da SF3 veio de fonte não oficial: confirmar com dado real.
+
+**Situação em 28/12/2026: fonte não compilado nem chamado em ambiente nenhum. Os nomes
+do monitor da NFS-e não foram conferidos no client da base; se diferirem, a nota volta
+com `erro_status` e o XML continua vindo.**
 
 Na mesma mudança: notas desde 01/11/2026, medições só da revisão atual do contrato e
 notas importadas à mão (`prt-xml-*`) deixam de ser marcadas como excluídas.
