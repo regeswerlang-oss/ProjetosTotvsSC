@@ -291,7 +291,8 @@ Static Function statusNfe(jNota as Json, cIdEnt as Character)
 Return
 
 /*/{Protheus.doc} statusNfse
-Status da NFS-e no TSS e erros da prefeitura: método MONITORFAIXA do NFSE001.
+Status da NFS-e no TSS e erros da prefeitura: método MONITORX do NFSE001, como no
+TDN (pageId 683375454). TIPOMONITOR 1 consulta por ID; datas e horas são ignoradas.
 @type static function
 /*/
 Static Function statusNfse(jNota as Json, cIdEnt as Character)
@@ -306,10 +307,18 @@ Static Function statusNfse(jNota as Json, cIdEnt as Character)
         oWS:cID_ENT    := cIdEnt
         oWS:cCodMun    := AllTrim(FWSM0Util():GetSM0Data(cEmpAnt, cFilAnt, {"M0_CODMUN"})[1][2])
         oWS:_URL       := urlTss() + "/NFSE001.apw"
-        oWS:cIdInicial := cId
-        oWS:cIdFinal   := cId
-        If oWS:MONITORFAIXA()
-            jNota["monitor"] := paraJson(oWS:oWSMONITORFAIXARESULT, 0)
+        oWS:nTIPOMONITOR      := 1
+        oWS:cIDINICIAL        := cId
+        oWS:cIDFINAL          := cId
+        oWS:cIDNOTAS          := ""
+        oWS:dDATADE           := CToD("")
+        oWS:dDATAATE          := CToD("")
+        oWS:cHORADE           := "00:00:00"
+        oWS:cHORAATE          := "00:00:00"
+        oWS:nTEMPO            := 0
+        oWS:nDIASPARAEXCLUSAO := 0
+        If oWS:MONITORX()
+            jNota["monitor"] := paraJson(oWS:oWSMONITORXRESULT, 0)
         Else
             jNota["erro_status"] := erroWs()
         EndIf
@@ -322,6 +331,7 @@ Return
 /*/{Protheus.doc} paraJson
 Copia o retorno do TSS para JSON com os nomes que vierem. Assim a rota não
 depende da versão do client: quem separa código e mensagem é o painel.
+Os XMLs que o MONITORX devolve junto ficam de fora: já vão em buscaNfse.
 @type static function
 /*/
 Static Function paraJson(xVal, nNivel as Numeric)
@@ -337,7 +347,7 @@ Static Function paraJson(xVal, nNivel as Numeric)
             xRet   := JsonObject():New()
             aDados := ClassDataArr(xVal)
             For nI := 1 To Len(aDados)
-                If ValType(aDados[nI][2]) $ "OACNDL"
+                If ValType(aDados[nI][2]) $ "OACNDL" .And. !("XML" $ Upper(aDados[nI][1]))
                     xRet[Upper(aDados[nI][1])] := paraJson(aDados[nI][2], nNivel + 1)
                 EndIf
             Next nI

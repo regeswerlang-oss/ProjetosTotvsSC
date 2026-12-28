@@ -60,15 +60,24 @@ banco do Protheus, então SQL não alcança.
 - Sem compilar nada: a coleta lê na SF3 o que o monitor padrão grava (`F3_CODRSEF` na
   NF-e, `F3_CODRET` na NFS-e, `F3_DESCRET`, `F3_PROTOC`) e guarda em `bruto.tss`. Só tem
   valor depois que alguém, ou o job, passou pelo monitor.
-- Com o `TSCTSSREST` 1.1: `MONITORFAIXA` nota a nota, em `bruto.monitor`
-  (`rec`, `erros: [[código, mensagem]]`, `falha`). Nota não autorizada é relida sempre.
-- REST padrão que entregue XML e status: pesquisa em aberto no TDN (as páginas não abrem
-  da nuvem). Candidata: "DT Download da Danfe (padrão) + XML", pageId 818454756. Se
-  servir, substitui o TSCTSSREST.
-- O uso dos campos da SF3 veio de fonte não oficial: confirmar com dado real.
+- Com o `TSCTSSREST` 1.1: `MONITORFAIXA` do NFeSBRA (NF-e) e `MONITORX` do NFSE001 (NFS-e),
+  nota a nota, em `bruto.monitor` (`rec`, `erros: [[código, mensagem]]`, `falha`). Nota
+  não autorizada é relida sempre.
+- Primeira leitura real em 28/12/2026: a SF3 traz código e mensagem. Em 29 NFS-e a mensagem é
+  só "Schema Invalido", e o detalhe está no `MONITORX`.
+
+### O que existe de padrão (TDN, lido em 28/12/2026)
+
+| Serviço | O que entrega | Por que não basta aqui |
+|---|---|---|
+| `TSSAPIDOC` (REST do TSS), pageId 811237572 | XML e DANFE da NF-e | Precisa do REST ligado no TSS; o Portal do Cliente (718992131) não o oferece para NFS-e. `MV_FNPCTSS` vazio e `MV_SPEDGRV` = 1 (o portal pede 2) |
+| `LOCW042NF` (REST do Protheus, SIGALOC), pageId 1020370917 | Notas de saída com XML, por cliente | A consulta passa pela FPY, vazia na base |
+| `MONITORX` (SOAP do TSS), pageId 683375454 | Status e rejeições da NFS-e | SOAP: alguém precisa chamar, e é o que o `TSCTSSREST` faz |
+
+Não achamos no TDN um REST padrão que devolva status e rejeição.
 
 **Situação em 28/12/2026: fonte não compilado nem chamado em ambiente nenhum. Os nomes
-do monitor da NFS-e não foram conferidos no client da base; se diferirem, a nota volta
+dos campos vêm do TDN e do Manual Técnico do TSS; se o client da base diferir, a nota volta
 com `erro_status` e o XML continua vindo.**
 
 Na mesma mudança: notas desde 01/11/2026, medições só da revisão atual do contrato e
