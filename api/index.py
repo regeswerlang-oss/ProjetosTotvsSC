@@ -7488,16 +7488,17 @@ def _fase_roda(customer, amb, b):
     if not tok:
         return _err(409, "Sem token cadastrado para este ambiente — a REST da base "
                          "recusa a chamada sem o X-TSC-Token.")
+    teto = min(int(cfg.get("timeout_s") or 45), TIMEOUT_TETO)
     try:
-        r = requests.post(f"{cfg['url_rest']}/query",
-                          json={"token": tok, "tipo": "cadastros", "sql": sql,
-                                "limite": int(cfg.get("limite_linhas") or 50000)},
-                          headers=heads, auth=auth,
-                          params={"empresa": cfg.get("empresa") or "01",
-                                  "filial": cfg.get("filial") or "01"},
-                          timeout=min(int(cfg.get("timeout_s") or 45), TIMEOUT_TETO))
+        # a porta REST às vezes não abre: desiste em 5 s e tenta de novo dentro do mesmo prazo
+        r = _fat_post(requests, f"{cfg['url_rest']}/query", lambda: teto - (time.time() - ini), teto,
+                      json={"token": tok, "tipo": "cadastros", "sql": sql,
+                            "limite": int(cfg.get("limite_linhas") or 50000)},
+                      headers=heads, auth=auth,
+                      params={"empresa": cfg.get("empresa") or "01",
+                              "filial": cfg.get("filial") or "01"})
         dados = _json_da_resposta(r)
-    except requests.RequestException as e:
+    except (requests.RequestException, RuntimeError) as e:
         return _err(502, f"Fase {rotulo}: falha ao chamar a base ({type(e).__name__}). "
                          f"Timeout do ambiente = {cfg.get('timeout_s')}s.")
     if r.status_code >= 400 or not dados.get("ok"):
