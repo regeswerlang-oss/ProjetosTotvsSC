@@ -17870,13 +17870,20 @@ def _fat_set():
         "jsonb_strip_nulls(jsonb_build_object('monitor', fat_notas.bruto->'monitor')) || excluded.bruto end"])
 
 
-def _fat_gravar(notas, docs, desde):
+def _fat_sufixo(amb):
+    """A base de testes grava em tabelas próprias (fat_notas_teste, fat_docs_teste):
+    os painéis que leem as da produção nunca veem nota de teste."""
+    return {"producao": "", "teste": "_teste"}[amb]
+
+
+def _fat_gravar(notas, docs, desde, amb):
+    x = _fat_sufixo(amb)
     con = db()
     con.autocommit = False
     try:
         with con, con.cursor() as cur:
             if notas:
-                execute_values(cur, f"""insert into totvs.fat_notas
+                execute_values(cur, f"""insert into totvs.fat_notas{x} as fat_notas
                     ({', '.join(FAT_COLS)}, trib, bruto, origem, lote, atualizado_em, atualizado_por) values %s
                     on conflict (id) do update set
                     {_fat_set()}, atualizado_em=now()""",
@@ -17884,10 +17891,10 @@ def _fat_gravar(notas, docs, desde):
                      for n in notas], page_size=300,
                     template="(" + ",".join(["%s"] * (len(FAT_COLS) + 2)) + ",'protheus','rest',now(),'coleta')")
             # Nota que sumiu da SF2 (excluída no Protheus) fica marcada, não apagada.
-            cur.execute("""update totvs.fat_notas set situacao='excluida', atualizado_em=now()
+            cur.execute(f"""update totvs.fat_notas{x} set situacao='excluida', atualizado_em=now()
                             where origem='protheus' and emissao >= %s and situacao <> 'excluida'
                               and id not like 'prt-xml-%%' and not (id = any(%s))""", (_fat_dt(desde), [n["id"] for n in notas]))
-            execute_values(cur, """insert into totvs.fat_docs(col, id, data, updated_at, updated_by) values %s
+            execute_values(cur, f"""insert into totvs.fat_docs{x}(col, id, data, updated_at, updated_by) values %s
                 on conflict (col, id) do update set data=excluded.data, updated_at=now(), updated_by='coleta'""",
                 [(c, i, json.dumps(d, ensure_ascii=False)) for c, i, d in docs],
                 template="(%s,%s,%s,now(),'coleta')", page_size=300)
@@ -17982,8 +17989,9 @@ def _fat_xml_faltam(notas, tem):
 
 def _fat_xml_coletar(cfg, amb, notas, resta):
     """Busca os XMLs que faltam enquanto houver tempo. `resta` devolve segundos."""
-    tem = {r["id"]: r for r in q("""select id, data->>'sit' sit, data->>'valor' valor, data->>'erro' erro
-                                      from totvs.fat_docs where col='xml'""")}
+    x_ = _fat_sufixo(amb)
+    tem = {r["id"]: r for r in q(f"""select id, data->>'sit' sit, data->>'valor' valor, data->>'erro' erro
+                                      from totvs.fat_docs{x_} where col='xml'""")}
     fila, lidos, falhas = _fat_xml_faltam(notas, tem), 0, 0
     total = len(fila)
     while fila and resta() > 12:
@@ -18000,13 +18008,13 @@ def _fat_xml_coletar(cfg, amb, notas, resta):
             doc.update({"xml": txt} if txt else {"erro": (x.get("erro") or "O TSS não devolveu XML.")[:300]})
             lidos, falhas = lidos + bool(txt), falhas + (not txt)
             # Erro numa nova busca não apaga o XML que já estava guardado.
-            execute("""insert into totvs.fat_docs(col, id, data, updated_at, updated_by)
+            execute(f"""insert into totvs.fat_docs{x_} as fat_docs(col, id, data, updated_at, updated_by)
                        values ('xml', %s, %s, now(), 'coleta') on conflict (col, id) do update set
                        data = case when excluded.data ? 'xml' and excluded.data->>'xml' is distinct from fat_docs.data->>'xml'
                                    then excluded.data else (fat_docs.data - 'erro') || excluded.data end,
                        updated_at = now(), updated_by = 'coleta'""", (n["id"], json.dumps(doc, ensure_ascii=False)))
             if x.get("monitor") or x.get("erro_status"):
-                execute("update totvs.fat_notas set bruto = bruto || jsonb_build_object('monitor', %s::jsonb) where id = %s",
+                execute(f"update totvs.fat_notas{x_} set bruto = bruto || jsonb_build_object('monitor', %s::jsonb) where id = %s",
                         (json.dumps(_fat_monitor(x), ensure_ascii=False), n["id"]))
     return {"pendentes": total - lidos - falhas, "lidos": lidos, "falhas": falhas}
 
@@ -18015,13 +18023,17 @@ def _fat_xml_coletar(cfg, amb, notas, resta):
 def api_cron_coleta_notas():
     """pg_cron: lê SF2/SD2/F2D/SC5/CND e os totais do dia (SF1/SE5/CT2) da
     produção e grava no monitor. Resposta só com contagens, nunca com dado de
-    cliente. ?contratos=1 relê também os contratos (CN9/CNA/CNF)."""
+    cliente. ?contratos=1 relê também os contratos (CN9/CNA/CNF).
+    ?ambiente=teste lê a base de testes e grava nas tabelas *_teste."""
     if not _cron_autorizado():
         return _err(401, "CRON_SECRET inválido ou ausente.")
-    ini, amb = time.time(), "producao"
+    ini, amb = time.time(), (request.args.get("ambiente") or "producao").strip().lower()
+    if amb not in ("producao", "teste"):
+        return _err(400, "ambiente deve ser producao ou teste.")
+    x = _fat_sufixo(amb)
     cfg = _cfg_ambiente(FAT_CUSTOMER, amb)
     if not cfg or not cfg.get("ativo"):
-        return _err(409, "Ambiente de produção não cadastrado ou inativo.")
+        return _err(409, f"Ambiente {amb} não cadastrado ou inativo.")
     try:
         heads, auth, tok, tmo = _sessao_protheus(cfg, FAT_CUSTOMER, amb)
     except RuntimeError as e:
@@ -18076,13 +18088,13 @@ def api_cron_coleta_notas():
             "em": datetime.now(timezone.utc).isoformat(), "ok": not erros, "erros": erros,
             "linhas": {k: len(v) for k, v in dados.items()}, "notas": len(notas),
             "campos_ausentes": {t: c for t, c in faltam.items() if c}}))
-        _fat_gravar(notas, docs, FAT_DESDE)
+        _fat_gravar(notas, docs, FAT_DESDE, amb)
         # As notas já estão gravadas: falha no XML aparece no painel e não derruba a leitura.
         try:
             xmls = _fat_xml_coletar(cfg, amb, notas, lambda: MOV_CRON_ORCAMENTO_S - (time.time() - ini))
         except (_TransErro, RuntimeError) as e:
             xmls = {"erro": str(e)[:300]}
-        execute("""insert into totvs.fat_docs(col, id, data, updated_by) values ('sync','xml',%s,'coleta')
+        execute(f"""insert into totvs.fat_docs{x}(col, id, data, updated_by) values ('sync','xml',%s,'coleta')
                    on conflict (col, id) do update set data=excluded.data, updated_at=now()""",
                 (json.dumps({"em": datetime.now(timezone.utc).isoformat(), **xmls}, ensure_ascii=False),))
         if request.args.get("contratos") == "1":
@@ -18097,7 +18109,7 @@ def api_cron_coleta_notas():
         msg = f"{type(e).__name__}: {e}"[:500]
         _log_coleta(FAT_CUSTOMER, amb, "notas", ini, False, erro=msg, por="cron")
         try:
-            execute("""insert into totvs.fat_docs(col, id, data, updated_by) values ('sync','erro',%s,'coleta')
+            execute(f"""insert into totvs.fat_docs{x}(col, id, data, updated_by) values ('sync','erro',%s,'coleta')
                        on conflict (col, id) do update set data=excluded.data, updated_at=now()""",
                     (json.dumps({"em": datetime.now(timezone.utc).isoformat(), "erro": msg}),))
         except psycopg2.Error:

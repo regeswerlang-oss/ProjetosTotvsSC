@@ -14,7 +14,7 @@ src = (RAIZ / 'api' / 'index.py').read_text(encoding='utf-8')
 arv = ast.parse(src)
 FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
       '_fat_situacao', '_fat_tipo', '_fat_montar', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
-      '_fat_xml_coletar', '_trans_url', '_fat_post'}
+      '_fat_xml_coletar', '_fat_sufixo', '_fat_gravar', '_trans_url', '_fat_post'}
 VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_RET', 'FAT_COLS', 'FAT_DO_XML',
        'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER', 'FAT_CONEXAO_S'}
 ns = {'re': re, 'base64': base64, 'json': json, 'datetime': datetime, 'timezone': timezone}
@@ -146,6 +146,32 @@ confere('contagem do XML', tot == {'pendentes': 1, 'lidos': 10, 'falhas': 1}, to
 confere('erro guardado, ausente não', gravados['n3']['erro'] == 'sem nota' and 'n5' not in gravados)
 confere('sem tempo não chama', ns['_fat_xml_coletar']({}, 'producao', [mk('z')], lambda: 5)['pendentes'] == 1
         and len(pedidos) == 2)
+
+
+# Base de testes: nenhum comando pode tocar as tabelas da produção, e vice-versa
+def tabelas(amb):
+    sqls = []
+
+    class Cur:
+        def __enter__(self): return self
+        def __exit__(self, *e): return False
+        def execute(self, sql, *a): sqls.append(sql)
+
+    class Con(Cur):
+        def cursor(self): return Cur()
+        def close(self): pass
+
+    ns.update(db=Con, execute_values=lambda cur, sql, *a, **k: sqls.append(sql),
+              q=lambda sql, *a: sqls.append(sql) or [], execute=lambda sql, p: sqls.append(sql),
+              _trans_chamar=lambda *a, **k: {'notas': [{'recno': 1, 'xml': b64('<infNFe >x</infNFe>'), 'erro_status': 'x'}]})
+    n = dict({c: None for c in ns['FAT_COLS']}, **mk('n1'), trib={})
+    ns['_fat_gravar']([n], [('sync', 'protheus', {})], '20261101', amb)
+    ns['_fat_xml_coletar']({}, amb, [n], lambda: 40)
+    return len(sqls), set(re.findall(r'totvs\.(\w+)', ' '.join(sqls)))
+
+
+confere('base de testes em tabelas próprias', tabelas('teste') == (6, {'fat_notas_teste', 'fat_docs_teste'}), tabelas('teste'))
+confere('produção segue nas dela', tabelas('producao') == (6, {'fat_notas', 'fat_docs'}), tabelas('producao'))
 u = {'url_rest': 'https://x/rest/tscmonit'}
 confere('URL dos fontes', ns['_trans_url'](u) == 'https://x/rest/tsctrans'
         and ns['_trans_url'](u, 'TSCTSSREST') == 'https://x/rest/tsctss')
