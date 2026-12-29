@@ -88,3 +88,8 @@ notas importadas à mão (`prt-xml-*`) deixam de ser marcadas como excluídas.
 regras S00101 a S00112 do Configurador (F2D). Em parte das notas o `F2_VALBRUT` já vem sem as
 retenções; `valor` guarda o bruto (itens + IPI) quando a diferença é exatamente a retenção, e o
 número original fica em `bruto.valbrut`.
+
+**Base de testes (29/12/2026, pedido do Reges):** `?ambiente=teste` lê a base de testes e grava em
+`totvs.fat_notas_teste` e `totvs.fat_docs_teste`; os contratos vão para `ctrimp_coletas` com
+`ambiente='teste'`. Sem o parâmetro vale a produção, e outro valor devolve 400. Tabelas separadas
+porque outros painéis leem `fat_notas` direto e não podem ver nota de teste. Só pelo botão, nada agendado.
