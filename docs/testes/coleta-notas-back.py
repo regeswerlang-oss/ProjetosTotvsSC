@@ -36,7 +36,7 @@ def confere(nome, cond, extra=None):
 
 
 sq = ns['_fat_sqls']('010', ns['FAT_CAMPOS'], '20261101')
-confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SF3', 'SC5', 'CND', 'SF1', 'SE5', 'CT2', 'F20', 'F22', 'F24'}, set(sq))
+confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SF3', 'SC5', 'CND', 'SF1', 'SE5', 'CT2', 'F20', 'F22', 'F24', 'F2B'}, set(sq))
 for k, v in sq.items():
     confere(f'{k} só leitura', ns['_fase_sql_erro'](v) is None, ns['_fase_sql_erro'](v))
     confere(f'{k} sem deletados', "D_E_L_E_T_ = ' '" in v)
@@ -45,7 +45,7 @@ sq2 = ns['_fat_sqls']('010', sem, '20261201')
 confere('campo ausente sai do SELECT', 'F2_DIFAL' not in sq2['SF2'])
 confere('sem F2D não lê tributos', 'F2D' not in sq2)
 sq3 = ns['_fat_sqls']('010', dict(ns['FAT_CAMPOS'], F20=[], F22=[], F24=[], F2B=[]), '20261101')
-confere('perfis só se as tabelas existem', not {'F20', 'F22', 'F24'} & set(sq3) and 'F2B' not in sq3['F2D'] and 'F2B_PERFOP' in sq['F2D'])
+confere('perfis só se as tabelas existem', not {'F20', 'F22', 'F24', 'F2B'} & set(sq3) and 'F2B' not in sq3['F2D'] and 'F2B_PERFOP' in sq['F2D'])
 
 nf = dict(F2_FILIAL='0101', F2_CLIENTE='000001', F2_LOJA='01', F2_EMISSAO='20261222', A1_NOME='CLIENTE A',
           A1_CGC='11.111.111/0001-11', A1_EST='SC', F2_ESPECIE='NFS', F2_FIMP='S')

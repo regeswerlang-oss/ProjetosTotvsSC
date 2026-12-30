@@ -17657,7 +17657,7 @@ FAT_CAMPOS = {
     "F20": ["F20_CODIGO", "F20_DESC", "F20_TIPO"],
     "F22": ["F22_CODIGO", "F22_TPPART", "F22_CLIFOR", "F22_LOJA"],
     "F24": ["F24_CODIGO", "F24_CDPROD"],
-    "F2B": ["F2B_ID", "F2B_PERFOP"],
+    "F2B": ["F2B_ID", "F2B_PERFOP", "F2B_REGRA", "F2B_DESC", "F2B_TRIB"],
 }
 # Código de tributo do Configurador (F2D_TRIB) → chave do painel. O que não casa
 # vai para trib.outros com o código cru: melhor aparecer do que sumir.
@@ -17731,6 +17731,10 @@ def _fat_sqls(s, tem, desde):
                       f"WHERE PC.D_E_L_E_T_ = ' ' AND PC.F22_TPPART = '2'")
     if ok("F24", "F24_CODIGO", "F24_CDPROD"):
         out["F24"] = f"SELECT DISTINCT {_fat_sel(tem['F24'], 'PP')} FROM F24{s} PP WHERE PP.D_E_L_E_T_ = ' '"
+    if ok("F2B", "F2B_ID", "F2B_REGRA", "F2B_DESC", "F2B_TRIB"):
+        # nome da regra: o F2D_TRIB da nota é o código dela; vale a descrição mais recente
+        out["F2B"] = (f"SELECT {_fat_sel(['F2B_REGRA', 'F2B_DESC', 'F2B_TRIB'], 'RG')} FROM F2B{s} RG "
+                      f"WHERE RG.D_E_L_E_T_ = ' ' ORDER BY RG.R_E_C_N_O_")
     dia = lambda rot, t, dt, vl, extra="", grupo="": (
         f"SELECT '{rot}' AS PROC, T.{dt} AS DIA, {grupo or chr(39) + ' ' + chr(39)} AS TIPO, COUNT(*) AS QTD, "
         f"SUM(T.{vl}) AS VALOR FROM {t}{s} T WHERE T.D_E_L_E_T_ = ' ' AND T.{dt} >= '{desde}'{extra} "
@@ -18117,7 +18121,7 @@ def api_cron_coleta_notas():
             tp.setdefault((r["contrato"] or "").strip(), set()).add((r["tipo_plan"] or "").strip())
         notas = _fat_montar(dados, tp)
         docs = [("auto", rot, {"linhas": dados[rot]}) for rot in ("SF1", "SE5", "CT2") if rot in dados]
-        docs += [("prt", rot, {"linhas": dados[rot]}) for rot in ("SC5", "CND", "F20") if rot in dados]
+        docs += [("prt", rot, {"linhas": dados[rot]}) for rot in ("SC5", "CND", "F20", "F2B") if rot in dados]
         faltam = {t: [c for c in cs if (t, c) not in ex] for t, cs in FAT_CAMPOS.items()}
         docs.append(("sync", "protheus", {
             "em": datetime.now(timezone.utc).isoformat(), "ok": not erros, "erros": erros,

@@ -98,3 +98,4 @@ porque outros painéis leem `fat_notas` direto e não podem ver nota de teste. S
 código de produto, F24) e `op` (perfil de operação das regras aplicadas: F2D → F2B por `F2D_IDCAD`). Lista vazia
 quer dizer sem perfil no cadastro; chave ausente, tabela não lida. O perfil de todos (`TPP001`) não entra.
 Os nomes ficam em `fat_docs` (`prt`/`F20`); o código se repete entre os tipos (02 cliente, 03 operação, 04 produto).
+O código em `bruto.tribGen` (`F2D_TRIB`) é a regra aplicada (`F2B_REGRA`); a descrição está em `fat_docs` (`prt`/`F2B`).
