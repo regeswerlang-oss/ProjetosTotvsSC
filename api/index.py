@@ -17647,12 +17647,17 @@ FAT_CAMPOS = {
             "C5_MDCONTR", "C5_MDPLANI", "C5_MDNUMED"],
     "CND": ["CND_FILIAL", "CND_CONTRA", "CND_NUMMED", "CND_NUMPLA", "CND_COMPET", "CND_PEDIDO",
             "CND_VLTOT", "CND_SITUAC", "CND_DTINIC", "CND_DTFIM", "CND_REVISA"],
-    "F2D": ["F2D_FILIAL", "F2D_IDREL", "F2D_TRIB", "F2D_BASE", "F2D_ALIQ", "F2D_VALOR"],
+    "F2D": ["F2D_FILIAL", "F2D_IDREL", "F2D_TRIB", "F2D_BASE", "F2D_ALIQ", "F2D_VALOR", "F2D_IDCAD"],
     "SF1": ["F1_FILIAL", "F1_DTDIGIT", "F1_VALBRUT"],
     "SE1": ["E1_FILIAL", "E1_EMISSAO", "E1_VALOR", "E1_TIPO"],
     "SE2": ["E2_FILIAL", "E2_EMISSAO", "E2_VALOR", "E2_TIPO"],
     "SE5": ["E5_DATA", "E5_RECPAG", "E5_VALOR", "E5_TIPODOC", "E5_SITUACA"],
     "CT2": ["CT2_DATA", "CT2_VALOR", "CT2_DC"],
+    # perfis do Configurador: cadastro (F20), clientes (F22), produtos (F24) e a operação da regra (F2B)
+    "F20": ["F20_CODIGO", "F20_DESC", "F20_TIPO"],
+    "F22": ["F22_CODIGO", "F22_TPPART", "F22_CLIFOR", "F22_LOJA"],
+    "F24": ["F24_CODIGO", "F24_CDPROD"],
+    "F2B": ["F2B_ID", "F2B_PERFOP"],
 }
 # Código de tributo do Configurador (F2D_TRIB) → chave do painel. O que não casa
 # vai para trib.outros com o código cru: melhor aparecer do que sumir.
@@ -17696,7 +17701,10 @@ def _fat_sqls(s, tem, desde):
             onde = f"WHERE F2.D_E_L_E_T_ = ' ' AND F2.F2_EMISSAO >= '{desde}'"
             out["SD2"] = f"SELECT {_fat_sel(tem['SD2'], 'D2')} {base}{onde}"
             if ok("SD2", "D2_IDTRIB") and ok("F2D", "F2D_IDREL", "F2D_TRIB", "F2D_VALOR"):
-                out["F2D"] = (f"SELECT {_fat_sel(tem['F2D'], 'TG')} {base}"
+                # Sem filtro de deletado na F2B: a nota pode ter usado uma versão antiga da regra.
+                op = (f", (SELECT MAX(TRIM(RG.F2B_PERFOP)) FROM F2B{s} RG WHERE RG.F2B_ID = TG.F2D_IDCAD) AS F2B_PERFOP"
+                      if ok("F2D", "F2D_IDCAD") and ok("F2B", "F2B_ID", "F2B_PERFOP") else "")
+                out["F2D"] = (f"SELECT {_fat_sel(tem['F2D'], 'TG')}{op} {base}"
                               f"JOIN F2D{s} TG ON TG.D_E_L_E_T_ = ' ' AND TG.F2D_IDREL = D2.D2_IDTRIB "
                               f"{onde} AND D2.D2_IDTRIB <> ' '")
         if ok("SF3", "F3_NFISCAL", "F3_SERIE", "F3_CLIEFOR", "F3_LOJA", "F3_CODRSEF"):
@@ -17716,6 +17724,13 @@ def _fat_sqls(s, tem, desde):
                       f"WHERE ND.D_E_L_E_T_ = ' ' AND ND.CND_DTINIC >= '{desde}' AND EXISTS (SELECT 1 FROM CN9{s} C9 "
                       f"WHERE C9.D_E_L_E_T_ = ' ' AND C9.CN9_FILIAL = ND.CND_FILIAL AND C9.CN9_NUMERO = ND.CND_CONTRA "
                       f"AND C9.CN9_REVISA = ND.CND_REVISA AND C9.CN9_REVATU = ' ')")
+    if ok("F20", "F20_CODIGO", "F20_DESC", "F20_TIPO"):
+        out["F20"] = f"SELECT {_fat_sel(tem['F20'], 'PF')} FROM F20{s} PF WHERE PF.D_E_L_E_T_ = ' '"
+    if ok("F22", "F22_CODIGO", "F22_TPPART", "F22_CLIFOR", "F22_LOJA"):
+        out["F22"] = (f"SELECT DISTINCT {_fat_sel(tem['F22'], 'PC')} FROM F22{s} PC "
+                      f"WHERE PC.D_E_L_E_T_ = ' ' AND PC.F22_TPPART = '2'")
+    if ok("F24", "F24_CODIGO", "F24_CDPROD"):
+        out["F24"] = f"SELECT DISTINCT {_fat_sel(tem['F24'], 'PP')} FROM F24{s} PP WHERE PP.D_E_L_E_T_ = ' '"
     dia = lambda rot, t, dt, vl, extra="", grupo="": (
         f"SELECT '{rot}' AS PROC, T.{dt} AS DIA, {grupo or chr(39) + ' ' + chr(39)} AS TIPO, COUNT(*) AS QTD, "
         f"SUM(T.{vl}) AS VALOR FROM {t}{s} T WHERE T.D_E_L_E_T_ = ' ' AND T.{dt} >= '{desde}'{extra} "
@@ -17761,6 +17776,24 @@ def _fat_tipo(esp, serie, serv, cfs, tps):
     if serv:
         return "Locação" if any(c.startswith("9904") for c in serv) else "NFS-e"
     return "Locação" if serie == "999" or tps == {"007"} else "NFS-e"
+
+
+def _fat_perfis(dados, cli, its, trib):
+    """Perfis do Configurador na nota: do cliente (F22), de cada produto (F24) e
+    da operação das regras aplicadas (F2B). Lista vazia = sem perfil no cadastro;
+    chave ausente = tabela não lida. Os perfis de "todos" (TPP001) não dizem nada."""
+    pf = {}
+    if "F22" in dados:
+        pf["cli"] = sorted({r.get("F22_CODIGO") or "" for r in dados["F22"]
+                            if (r.get("F22_CLIFOR"), r.get("F22_LOJA")) == cli} - {"", "TPP001"})
+    if "F24" in dados:
+        pf["prod"] = {c: sorted({r.get("F24_CODIGO") or "" for r in dados["F24"]
+                                 if r.get("F24_CDPROD") == c} - {"", "TPP001"})
+                      for c in {d.get("D2_COD") for d in its} - {None, ""}}
+    if any("F2B_PERFOP" in g for g in dados.get("F2D", ())):
+        pf["op"] = sorted({g.get("F2B_PERFOP") or "" for d in its if d.get("D2_IDTRIB")
+                           for g in trib.get(d["D2_IDTRIB"], ())} - {"", "TPP001"})
+    return pf
 
 
 def _fat_montar(dados, tipo_plan=None):
@@ -17844,6 +17877,7 @@ def _fat_montar(dados, tipo_plan=None):
             "rps": f.get("F2_NFELETR") or None, "chave": f.get("F2_CHVNFE") or None, "trib": t,
             "bruto": {"especie": esp, "filial": f.get("F2_FILIAL"), "recno": int(_ctr_num(f.get("RECNO")) or 0),
                       "tss": _fat_livro(livro.get(chave(f, "F2"))), "tribGen": bruto_tg, "valbrut": valbrut,
+                      "pf": _fat_perfis(dados, (f.get("F2_CLIENTE"), f.get("F2_LOJA")), its, trib),
                       "itens": [{k[3:].lower(): d.get(k) for k in
                                  ("D2_ITEM", "D2_COD", "D2_TOTAL", "D2_TES", "D2_CF", "D2_PEDIDO",
                                   "D2_CODISS", "D2_CLASFIS", "D2_ALIQISS", "D2_ALQIMP5", "D2_ALQIMP6")
@@ -18083,7 +18117,7 @@ def api_cron_coleta_notas():
             tp.setdefault((r["contrato"] or "").strip(), set()).add((r["tipo_plan"] or "").strip())
         notas = _fat_montar(dados, tp)
         docs = [("auto", rot, {"linhas": dados[rot]}) for rot in ("SF1", "SE5", "CT2") if rot in dados]
-        docs += [("prt", rot, {"linhas": dados[rot]}) for rot in ("SC5", "CND") if rot in dados]
+        docs += [("prt", rot, {"linhas": dados[rot]}) for rot in ("SC5", "CND", "F20") if rot in dados]
         faltam = {t: [c for c in cs if (t, c) not in ex] for t, cs in FAT_CAMPOS.items()}
         docs.append(("sync", "protheus", {
             "em": datetime.now(timezone.utc).isoformat(), "ok": not erros, "erros": erros,
