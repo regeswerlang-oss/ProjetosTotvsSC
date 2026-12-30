@@ -93,3 +93,8 @@ número original fica em `bruto.valbrut`.
 `totvs.fat_notas_teste` e `totvs.fat_docs_teste`; os contratos vão para `ctrimp_coletas` com
 `ambiente='teste'`. Sem o parâmetro vale a produção, e outro valor devolve 400. Tabelas separadas
 porque outros painéis leem `fat_notas` direto e não podem ver nota de teste. Só pelo botão, nada agendado.
+
+**Perfis do Configurador (30/12/2026):** `bruto.pf` traz `cli` (perfis do cliente, F22), `prod` (perfis de cada
+código de produto, F24) e `op` (perfil de operação das regras aplicadas: F2D → F2B por `F2D_IDCAD`). Lista vazia
+quer dizer sem perfil no cadastro; chave ausente, tabela não lida. O perfil de todos (`TPP001`) não entra.
+Os nomes ficam em `fat_docs` (`prt`/`F20`); o código se repete entre os tipos (02 cliente, 03 operação, 04 produto).

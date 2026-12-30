@@ -13,7 +13,7 @@ RAIZ = pathlib.Path(__file__).resolve().parents[2]
 src = (RAIZ / 'api' / 'index.py').read_text(encoding='utf-8')
 arv = ast.parse(src)
 FN = {'_ctr_num', '_fase_sql_erro', '_fat_sel', '_fat_dicts', '_fat_sqls', '_fat_dt', '_fat_n',
-      '_fat_situacao', '_fat_tipo', '_fat_montar', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
+      '_fat_situacao', '_fat_tipo', '_fat_montar', '_fat_perfis', '_fat_livro', '_fat_monitor', '_fat_set', '_fat_xml_texto', '_fat_xml_faltam',
       '_fat_xml_coletar', '_fat_sufixo', '_fat_gravar', '_trans_url', '_fat_post'}
 VAR = {'FASE_PROIBIDO', 'FASE_SEP', 'FAT_CAMPOS', 'FAT_TRIB', 'FAT_RET', 'FAT_COLS', 'FAT_DO_XML',
        'FAT_TEM_XML', 'FAT_XML_LOTE', 'FAT_CUSTOMER', 'FAT_CONEXAO_S'}
@@ -36,7 +36,7 @@ def confere(nome, cond, extra=None):
 
 
 sq = ns['_fat_sqls']('010', ns['FAT_CAMPOS'], '20261101')
-confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SF3', 'SC5', 'CND', 'SF1', 'SE5', 'CT2'}, set(sq))
+confere('todas as leituras', set(sq) == {'SF2', 'SD2', 'F2D', 'SF3', 'SC5', 'CND', 'SF1', 'SE5', 'CT2', 'F20', 'F22', 'F24'}, set(sq))
 for k, v in sq.items():
     confere(f'{k} só leitura', ns['_fase_sql_erro'](v) is None, ns['_fase_sql_erro'](v))
     confere(f'{k} sem deletados', "D_E_L_E_T_ = ' '" in v)
@@ -44,6 +44,8 @@ sem = dict(ns['FAT_CAMPOS'], SF2=[c for c in ns['FAT_CAMPOS']['SF2'] if c != 'F2
 sq2 = ns['_fat_sqls']('010', sem, '20261201')
 confere('campo ausente sai do SELECT', 'F2_DIFAL' not in sq2['SF2'])
 confere('sem F2D não lê tributos', 'F2D' not in sq2)
+sq3 = ns['_fat_sqls']('010', dict(ns['FAT_CAMPOS'], F20=[], F22=[], F24=[], F2B=[]), '20261101')
+confere('perfis só se as tabelas existem', not {'F20', 'F22', 'F24'} & set(sq3) and 'F2B' not in sq3['F2D'] and 'F2B_PERFOP' in sq['F2D'])
 
 nf = dict(F2_FILIAL='0101', F2_CLIENTE='000001', F2_LOJA='01', F2_EMISSAO='20261222', A1_NOME='CLIENTE A',
           A1_CGC='11.111.111/0001-11', A1_EST='SC', F2_ESPECIE='NFS', F2_FIMP='S')
@@ -100,6 +102,16 @@ confere('medição só da revisão atual', "CN9_REVATU = ' '" in sq['CND'])
 confere('recno da SF2', 'F2.R_E_C_N_O_ AS RECNO' in sq['SF2'])
 confere('releitura preserva o XML', 'then fat_notas.chave else excluded.chave' in ns['_fat_set']()
         and 'contrato=excluded.contrato' in ns['_fat_set']())
+
+# perfis do Configurador
+pf = lambda **x: ns['_fat_montar']({'SF2': [dict(nf, F2_DOC='1', F2_SERIE='1')], 'SD2': [
+    dict(it, D2_DOC='1', D2_SERIE='1', D2_COD=k, D2_IDTRIB='R' + k) for k in ('A', 'B')], **x})[0]['bruto']['pf']
+confere('perfis do cliente, do produto e da operação', pf(
+    F22=[dict(F22_CODIGO=c, F22_CLIFOR='000001', F22_LOJA=l) for c, l in (('000007', '01'), ('000003', '01'), ('TPP001', '01'), ('000005', '02'))],
+    F24=[dict(F24_CODIGO='000002', F24_CDPROD='A')],
+    F2D=[dict(F2D_IDREL=i, F2B_PERFOP=o) for i, o in (('RA', '000056'), ('RA', 'L00001'), ('RB', '000056'), ('RX', '000029'))])
+    == {'cli': ['000003', '000007'], 'prod': {'A': ['000002'], 'B': []}, 'op': ['000056', 'L00001']})
+confere('perfil não lido fica ausente', a['bruto']['pf'] == {}, a['bruto']['pf'])
 
 # status e rejeições
 confere('rejeição do livro fiscal', b['bruto']['tss'] == {'cod': 'E1235', 'msg': 'indDest inválido'}, b['bruto']['tss'])
