@@ -7672,11 +7672,212 @@ def _cmp_agrega_x6(linhas, sufixos):
     return saida
 
 
+def _cmp_abre(customer, amb):
+    """(cfg, sessão) do ambiente, ou (None, resposta de erro) pronta para devolver."""
+    cfg = _cfg_ambiente(customer, amb)
+    if not cfg:
+        return None, _err(404, f"Ambiente {amb} ainda não cadastrado para {customer} — "
+                               "preencha a REST em ⚙ Ambiente antes de comparar.")
+    if not cfg.get("ativo"):
+        return None, _err(409, f"Ambiente {amb} está inativo.")
+    banco = (cfg.get("banco") or "").lower()
+    if banco and banco != "oracle":
+        return None, _err(409, "A comparação de dicionário só tem SQL de Oracle por enquanto; "
+                               f"o ambiente {amb} está cadastrado como {banco}.")
+    try:
+        sessao = _sessao_protheus(cfg, customer, amb)
+    except RuntimeError as e:
+        return None, _err(500, str(e))
+    if not sessao[2]:
+        return None, _err(409, f"Sem token cadastrado para o ambiente {amb} — a REST da base "
+                               "recusa a chamada sem o X-TSC-Token.")
+    return cfg, sessao
+
+
+def _cmp_prazo(cfg, ini):
+    return ini + min(int(cfg.get("timeout_s") or 45), TIMEOUT_TETO)
+
+
+def _cmp_roda(cfg, sessao, prazo, sql, rotulo, le_csv):
+    """Um SELECT na REST da base. Truncado é erro, nunca resultado parcial."""
+    heads, auth, tok, _ = sessao
+    resta = prazo - time.time()
+    if resta < 5:
+        raise RuntimeError(
+            f"Tempo esgotado antes de ler {rotulo}. A função da Vercel morre em 60s "
+            "— rode numa base com menos empresas ou fora do horário de pico.")
+    r = requests.post(f"{cfg['url_rest']}/query",
+                      json={"token": tok, "tipo": "cadastros", "sql": sql,
+                            "limite": int(cfg.get("limite_linhas") or 50000)},
+                      headers=heads, auth=auth,
+                      params={"empresa": cfg.get("empresa") or "01",
+                              "filial": cfg.get("filial") or "01"},
+                      timeout=max(5, int(resta)))
+    dados = _json_da_resposta(r)
+    if r.status_code >= 400 or not dados.get("ok"):
+        raise RuntimeError(dados.get("erro")
+                           or f"HTTP {r.status_code} ao ler {rotulo}: {_trecho(r)}")
+    if dados.get("truncado"):
+        raise RuntimeError(f"{rotulo} bateu o limite de linhas — comparação truncada é "
+                           "comparação errada. Suba o limite no ⚙ Ambiente.")
+    return le_csv(dados.get("csv") or "")
+
+
+def _cmp_sufixos(linhas):
+    """(completos, parciais). Só compara o sufixo que tem os TRÊS dicionários:
+    um SX3 sem o SX2 do mesmo grupo é sobra de migração, não empresa."""
+    por_dic = {"2": set(), "3": set(), "6": set()}
+    for ln in linhas[1:]:
+        m = CMP_RE_SUFIXO.match(_cmp_cel(ln, 0).upper())
+        if m and m.group(2)[:-1] not in CMP_EMPRESAS_IGNORADAS:
+            por_dic[m.group(1)].add(m.group(2))
+    completos = por_dic["2"] & por_dic["3"] & por_dic["6"]
+    todos = por_dic["2"] | por_dic["3"] | por_dic["6"]
+    return sorted(completos), sorted(todos - completos)
+
+
+# ── Compara: Testes × Produção ──────────────────────────────────────────────
+# São dois bancos, cada um com a sua REST: não há UNION possível e o SX3 (180 mil
+# linhas por base na Dígitro) não cabe no limite nem nos 50s. Por isso o SX3 vai
+# em dois passos: uma MARCA por tabela (quantidade + soma de ORA_HASH dos campos),
+# calculada em cada banco, e depois os campos só das tabelas em que ela difere.
+CMP_BASES = (("teste", "Testes", "Base de Testes"),
+             ("producao", "Produção", "Base Produção"))
+
+
+def _cmp_sql_x3_marca(s):
+    return ("SELECT RTRIM(X3_ARQUIVO) AS ARQ, COUNT(*) AS QTD, "
+            "TO_CHAR(SUM(ORA_HASH(RTRIM(X3_CAMPO) || '/' || RTRIM(X3_TIPO) || '/' || "
+            "TO_CHAR(X3_TAMANHO) || '/' || TO_CHAR(X3_DECIMAL)))) AS MARCA "
+            f"FROM SX3{s} WHERE D_E_L_E_T_ = ' ' GROUP BY RTRIM(X3_ARQUIVO) ORDER BY 1")
+
+
+def _cmp_sql_x3_campos(s, tabelas):
+    # Oracle recusa lista IN com mais de mil itens (ORA-01795).
+    lotes = [tabelas[i:i + 900] for i in range(0, len(tabelas), 900)]
+    filtro = " OR ".join("X3_ARQUIVO IN (" + ",".join(f"'{t}'" for t in lt) + ")"
+                         for lt in lotes)
+    return ("SELECT RTRIM(X3_ARQUIVO) AS ARQ, RTRIM(X3_CAMPO) AS CAMPO, '-' AS EMP, "
+            "RTRIM(X3_TIPO) AS TIPO, TO_CHAR(X3_TAMANHO) AS TAM, "
+            "TO_CHAR(X3_DECIMAL) AS DECIMAIS, RTRIM(SUBSTR(X3_TITULO, 1, 40)) AS TITULO "
+            f"FROM SX3{s} WHERE D_E_L_E_T_ = ' ' AND ({filtro}) ORDER BY 1, 2")
+
+
+def _cmp_x3_tabelas(marcas, x2):
+    """Tabelas cujo SX3 difere. A que falta no SX2 de uma base fica de fora: o
+    bloco do SX2 já diz isso, e repetir todos os campos dela só faz ruído."""
+    m = [{_cmp_cel(ln, 0): (_cmp_cel(ln, 1), _cmp_cel(ln, 2)) for ln in marcas[b][1:]}
+         for b, _, _ in CMP_BASES]
+    so_num_lado = {t["chave"] for t in x2 if t["falta_em"]}
+    return sorted(a for a in set(m[0]) | set(m[1])
+                  if AUD_RE_ALIAS.match(a) and a not in so_num_lado
+                  and m[0].get(a) != m[1].get(a))
+
+
+def _cmp_junta(por_base, col):
+    """Uma lista só, com a base na coluna que os agregadores leem como empresa."""
+    saida = [[]]
+    for b, _, _ in CMP_BASES:
+        for ln in por_base[b][1:]:
+            ln = list(ln)
+            if len(ln) > col:
+                ln[col] = b
+                saida.append(ln)
+    return saida
+
+
+def _cmp_x6_bases(x6):
+    """Entre bases o conteúdo se compara filial a filial: um parâmetro com um
+    valor em cada filial, igual nos dois lados, NÃO diverge."""
+    saida = []
+    for it in x6:
+        if not it["falta_em"]:
+            t, p = ({r["filial"]: r["conteudo"] for r in it["empresas"][b]}
+                    for b, _, _ in CMP_BASES)
+            it["conteudo_diverge"] = any(t[f] != p[f] for f in set(t) & set(p))
+        else:
+            it["conteudo_diverge"] = False
+        if it["falta_em"] or it["compart_diverge"] or it["conteudo_diverge"]:
+            saida.append(it)
+    return saida
+
+
+def _cmp_entre_bases(customer, grupo):
+    from concurrent.futures import ThreadPoolExecutor
+    ini = time.time()
+    bases = {}
+    for b, _, _ in CMP_BASES:
+        cfg, sessao = _cmp_abre(customer, b)
+        if cfg is None:
+            return sessao
+        bases[b] = (cfg, sessao, _cmp_prazo(cfg, ini))
+    cols = [b for b, _, _ in CMP_BASES]
+    nomes = {b: nome for b, _, nome in CMP_BASES}
+
+    def le(b, sql, rotulo):
+        try:
+            return _cmp_roda(*bases[b], sql, f"{rotulo} ({nomes[b]})", _aud_csv)
+        except requests.RequestException as e:
+            raise RuntimeError(f"Falha ao chamar a {nomes[b]}: {type(e).__name__}. "
+                               f"Timeout do ambiente = {bases[b][0].get('timeout_s')}s.")
+
+    def nas_duas(pool, sql, rotulo):
+        fs = {b: pool.submit(le, b, sql, rotulo) for b in cols}
+        return {b: f.result() for b, f in fs.items()}
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            achados = {b: _cmp_sufixos(v) for b, v in
+                       nas_duas(pool, CMP_SQL_SUFIXOS, "a lista de dicionários").items()}
+            comuns = sorted(set(achados["teste"][0]) & set(achados["producao"][0]))
+            if not comuns:
+                return _err(409, "Nenhum grupo de empresas tem o dicionário completo "
+                                 "(SX2/SX3/SX6) nas duas bases. "
+                                 f"Testes: {', '.join(achados['teste'][0]) or 'nenhum'}; "
+                                 f"Produção: {', '.join(achados['producao'][0]) or 'nenhum'}.")
+            padrao = f"{bases['producao'][0].get('empresa') or '01'}0"
+            suf = grupo or (padrao if padrao in comuns else comuns[0])
+            if suf not in comuns:
+                return _err(400, f"Grupo {suf} não existe nas duas bases — "
+                                 f"use um destes: {', '.join(comuns)}.")
+            x2 = _cmp_agrega_x2(_cmp_junta(nas_duas(pool, _cmp_sql_x2([suf]), "o SX2"), 1), cols)
+            tabs = _cmp_x3_tabelas(nas_duas(pool, _cmp_sql_x3_marca(suf), "a marca do SX3"), x2)
+            x3 = []
+            if tabs:
+                x3 = _cmp_agrega_x3(_cmp_junta(
+                    nas_duas(pool, _cmp_sql_x3_campos(suf, tabs), "o SX3"), 2), cols)
+                for t in x3:
+                    t["campos"] = [c for c in t["campos"] if c["falta_em"] or c["formato_diverge"]]
+                x3 = [t for t in x3 if t["campos"]]
+            x6l = nas_duas(pool, _aud_sql_x6(suf, "oracle"), "o SX6")
+            x6 = _cmp_x6_bases(_cmp_agrega_x6(
+                [[]] + [[r["param"], b, r["fil"], r["tipo"], r["conteudo"], r["descricao"]]
+                        for b in cols for r in _aud_parse_x6(x6l[b])], cols))
+    except RuntimeError as e:
+        return _err(502, str(e))
+
+    return _json({
+        "ok": True, "customer": customer, "ambiente": "ambas",
+        "environment": " × ".join(bases[b][0].get("environment") or nomes[b] for b in cols),
+        "lido_em_ts": int(time.time()),
+        "duracao_ms": int((time.time() - ini) * 1000),
+        # Mesmo formato da comparação entre empresas: cada base é uma coluna.
+        "empresas": [{"sufixo": b, "codigo": rot, "nome": nome} for b, rot, nome in CMP_BASES],
+        "grupo": suf, "grupos": comuns,
+        "sufixos_parciais": sorted(set(achados["teste"][1]) | set(achados["producao"][1])),
+        # Só o que diverge: são ~11 mil tabelas, e as iguais pesariam na tela à toa.
+        "x2_total": len(x2),
+        "x2": [t for t in x2 if t["falta_em"] or t["modo_diverge"]],
+        "x3": x3, "x6": x6,
+    })
+
+
 @app.post("/api/estrutura/<customer>/comparar")
 def api_estrutura_comparar(customer):
-    """Lê SX2/SX3/SX6 de todas as empresas da base e devolve as divergências.
+    """Lê SX2/SX3/SX6 e devolve as divergências.
 
-        POST /api/estrutura/TFEHXQ00/comparar?ambiente=producao
+        POST /api/estrutura/TFEHXQ00/comparar?ambiente=producao  (entre as empresas da base)
+        POST /api/estrutura/TFEHXQ00/comparar?ambiente=ambas[&grupo=010]  (Testes × Produção)
     """
     if (r := require_interno()):
         return r
@@ -7684,70 +7885,31 @@ def api_estrutura_comparar(customer):
         return d
     if (d := deny_aba(customer, "compara")):
         return d
-    amb = _amb_path(request.args.get("ambiente") or "producao")
+    pedido = (request.args.get("ambiente") or "producao").strip().lower()
+    if pedido == "ambas":
+        grupo = (request.args.get("grupo") or "").strip()
+        if grupo and not re.fullmatch(r"\d{3}", grupo):
+            return _err(400, "Grupo inválido — use os 3 dígitos do sufixo, como 010.")
+        return _cmp_entre_bases(customer, grupo)
+    amb = _amb_path(pedido)
     if not amb:
-        return _err(400, "Ambiente inválido — use 'producao' ou 'teste'.")
-    cfg = _cfg_ambiente(customer, amb)
-    if not cfg:
-        return _err(404, f"Ambiente {amb} ainda não cadastrado para {customer} — "
-                         "preencha a REST em ⚙ Ambiente antes de comparar.")
-    if not cfg.get("ativo"):
-        return _err(409, f"Ambiente {amb} está inativo.")
-    banco = (cfg.get("banco") or "").lower()
-    if banco and banco != "oracle":
-        return _err(409, "A comparação de dicionário só tem SQL de Oracle por enquanto; "
-                         f"este ambiente está cadastrado como {banco}.")
-
+        return _err(400, "Ambiente inválido — use 'producao', 'teste' ou 'ambas'.")
     ini = time.time()
-    try:
-        heads, auth, tok, tmo = _sessao_protheus(cfg, customer, amb)
-    except RuntimeError as e:
-        return _err(500, str(e))
-    if not tok:
-        return _err(409, "Sem token cadastrado para este ambiente — a REST da base "
-                         "recusa a chamada sem o X-TSC-Token.")
-    prazo = ini + min(int(cfg.get("timeout_s") or 45), TIMEOUT_TETO)
+    cfg, sessao = _cmp_abre(customer, amb)
+    if cfg is None:
+        return sessao
+    prazo = _cmp_prazo(cfg, ini)
 
     def roda(sql, rotulo):
-        resta = prazo - time.time()
-        if resta < 5:
-            raise RuntimeError(
-                f"Tempo esgotado antes de ler {rotulo}. A função da Vercel morre em 60s "
-                "— rode numa base com menos empresas ou fora do horário de pico.")
-        r = requests.post(f"{cfg['url_rest']}/query",
-                          json={"token": tok, "tipo": "cadastros", "sql": sql,
-                                "limite": int(cfg.get("limite_linhas") or 50000)},
-                          headers=heads, auth=auth,
-                          params={"empresa": cfg.get("empresa") or "01",
-                                  "filial": cfg.get("filial") or "01"},
-                          timeout=max(5, int(resta)))
-        dados = _json_da_resposta(r)
-        if r.status_code >= 400 or not dados.get("ok"):
-            raise RuntimeError(dados.get("erro")
-                               or f"HTTP {r.status_code} ao ler {rotulo}: {_trecho(r)}")
-        if dados.get("truncado"):
-            raise RuntimeError(f"{rotulo} bateu o limite de linhas — comparação truncada é "
-                               "comparação errada. Suba o limite no ⚙ Ambiente.")
-        return _proto_linhas_csv(dados.get("csv") or "")
+        return _cmp_roda(cfg, sessao, prazo, sql, rotulo, _proto_linhas_csv)
 
     try:
-        achados = roda(CMP_SQL_SUFIXOS, "a lista de dicionários")
-        por_dic = {"2": set(), "3": set(), "6": set()}
-        for ln in achados[1:]:
-            m = CMP_RE_SUFIXO.match(_cmp_cel(ln, 0).upper())
-            if m:
-                por_dic[m.group(1)].add(m.group(2))
-        # Só compara o sufixo que tem os TRÊS dicionários: um SX3 sem o SX2 do
-        # mesmo grupo é sobra de migração, não empresa.
-        completos = {s for s in por_dic["2"] & por_dic["3"] & por_dic["6"]
-                     if s[:-1] not in CMP_EMPRESAS_IGNORADAS}
-        sufixos = sorted(completos)
-        parciais = sorted(s for s in (por_dic["2"] | por_dic["3"] | por_dic["6"])
-                          if s not in completos and s[:-1] not in CMP_EMPRESAS_IGNORADAS)
+        sufixos, parciais = _cmp_sufixos(roda(CMP_SQL_SUFIXOS, "a lista de dicionários"))
         if len(sufixos) < 2:
-            return _err(409, "Encontrei menos de dois dicionários completos nesta base "
-                             f"(SX2/SX3/SX6 por grupo de empresas): {sufixos or 'nenhum'}. "
-                             "Sem dois não há o que comparar.")
+            return _err(409, "Esta base tem só um grupo de empresas com dicionário completo "
+                             f"({', '.join(sufixos) or 'nenhum'}), então não há outra empresa "
+                             "para comparar. Para comparar as duas bases, escolha "
+                             "'Testes × Produção'.")
         x2 = _cmp_agrega_x2(roda(_cmp_sql_x2(sufixos), "o SX2"), sufixos)
         x3 = _cmp_agrega_x3(roda(_cmp_sql_x3(sufixos), "o SX3"), sufixos)
         x6 = _cmp_agrega_x6(roda(_cmp_sql_x6(sufixos), "o SX6"), sufixos)

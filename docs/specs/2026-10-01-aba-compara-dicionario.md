@@ -108,3 +108,23 @@ script mora na base, não aqui, e descobrir isso depois do deploy sai caro.
 A tela foi aberta no Chromium com `/api/*` interceptado, conferindo a matriz, o
 filtro "só o que diverge", a busca e o sumiço do cabeçalho de tabela do SX3
 quando nenhum campo seu sobra visível.
+
+## 02/01/2027 — Testes × Produção
+
+Base com um grupo de empresas só (Dígitro: `010`) não tinha o que comparar e a
+aba só devolvia erro. A pergunta útil ali é outra: **Testes e Produção estão
+iguais?** O seletor ganhou **Testes × Produção** (`?ambiente=ambas`), que passa a
+ser o padrão; comparar empresas da mesma base continua igual.
+
+- As bases são dois bancos, cada um com a sua REST: as leituras vão em paralelo e
+  o confronto acontece no painel.
+- O SX3 inteiro não cabe (180 mil linhas por base na Dígitro). Vai em dois
+  passos: uma **marca por tabela** (`COUNT` + `SUM(ORA_HASH(campo/tipo/tam/dec))`)
+  em cada base e, depois, os campos **só das tabelas em que a marca difere**.
+- Tabela que falta inteira numa base aparece só no bloco do SX2.
+- O SX6 é confrontado filial a filial, até 200 caracteres do conteúdo.
+- Volta só o que diverge (`x2_total` traz quantas tabelas foram comparadas).
+- Compara **um grupo por vez** (`&grupo=010`); o seletor de grupo aparece quando
+  há mais de um em comum.
+
+Testes: `docs/testes/compara-bases.py` e `docs/testes/compara-front.js`.
