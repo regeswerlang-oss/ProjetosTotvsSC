@@ -1216,9 +1216,11 @@
             <span class="text-xs text-slate-500">Cliente</span>
             <span id="cmp-cliente-nome" class="font-medium"></span>
             <select id="cmp-ambiente" class="px-3 py-1.5 border border-slate-300 rounded-md bg-white">
-              <option value="producao">Base Produção</option>
-              <option value="teste">Base de Testes</option>
+              <option value="ambas">Testes × Produção</option>
+              <option value="producao">Empresas da Base Produção</option>
+              <option value="teste">Empresas da Base de Testes</option>
             </select>
+            <select id="cmp-grupo" title="Grupo de empresas" class="hidden px-3 py-1.5 border border-slate-300 rounded-md bg-white"></select>
             <button id="cmp-rodar-topo" class="px-3 py-1.5 rounded-md bg-totvs-blue text-totvs-petroleo font-semibold hover:bg-totvs-verde">🔄 Rodar comparação</button>
             <span id="cmp-selo" class="text-xs text-slate-500"></span>
           </div>
@@ -13177,7 +13179,8 @@ $('#est-tabela-nova').addEventListener('click', () => estModalTabela(null));
 
 
 // ============================================================================
-//  ABA COMPARA — dicionário das empresas da MESMA base (SX2 · SX3 · SX6)
+//  ABA COMPARA — dicionário (SX2 · SX3 · SX6): Testes × Produção, ou as
+//  empresas da MESMA base
 // ----------------------------------------------------------------------------
 //  No Protheus o dicionário é por GRUPO DE EMPRESAS: SX2010, SX2020 e SX2030
 //  são dicionários DIFERENTES. A pergunta aqui é "as empresas desta base foram
@@ -13190,14 +13193,14 @@ $('#est-tabela-nova').addEventListener('click', () => estModalTabela(null));
 // SX2 abre, SX3 e SX6 nascem recolhidos: numa base real o SX3 passa de 5 mil
 // campos divergentes, e despejar isso de cara não é leitura, é rolagem. O bloco
 // recolhido nem gera DOM — o custo some junto com a tela.
-const cmp = { customer: null, ambiente: 'producao', dados: null, rodando: false,
+const cmp = { customer: null, ambiente: 'ambas', grupo: '', dados: null, rodando: false,
               soDiverg: true, busca: '', abertas: new Set(['x2']) };
 
 function initCompara() {
   const cli = state.selected?.cli;
   $('#cmp-cliente-nome').textContent =
     (state.selected?.projeto?.nome_cliente_projeto || '').trim() || cli || '—';
-  if (cmp.customer !== cli) { cmp.customer = cli; cmp.dados = null; cmp.abertas = new Set(['x2']); }
+  if (cmp.customer !== cli) { cmp.customer = cli; cmp.dados = null; cmp.grupo = ''; cmp.abertas = new Set(['x2']); }
   $('#cmp-ambiente').value = cmp.ambiente;
   renderCompara();
 }
@@ -13208,7 +13211,8 @@ async function rodaCompara() {
   cmp.rodando = true; renderCompara();
   try {
     cmp.dados = await api(
-      `/api/estrutura/${encodeURIComponent(cli)}/comparar?ambiente=${cmp.ambiente}`,
+      `/api/estrutura/${encodeURIComponent(cli)}/comparar?ambiente=${cmp.ambiente}${
+        cmp.ambiente === 'ambas' && cmp.grupo ? `&grupo=${cmp.grupo}` : ''}`,
       { method: 'POST' });
   } catch (e) {
     cmp.dados = { erro: e.message };
@@ -13220,11 +13224,23 @@ async function rodaCompara() {
 /** Nome da empresa vem do SM0 que a aba Estrutura já leu — o dicionário só
  *  conhece o sufixo. Sem o nome, "010 × 020" não diz nada a ninguém. */
 function cmpNomeEmpresa(e) {
+  if (e.nome) return e.nome;          // Testes × Produção: a coluna é a base
   const sm0 = (est.dados?.sm0 || []).find(r => (r.empresa || '').trim() === e.codigo);
   return sm0?.nome_empresa ? `${e.codigo} ${sm0.nome_empresa}` : e.codigo;
 }
 
+/** Rótulo da coluna a partir da chave: "01" na comparação entre empresas,
+ *  "Testes"/"Produção" na comparação entre bases. */
+const cmpCod = (d, suf) => d.empresas.find(e => e.sufixo === suf)?.codigo || suf;
+
 function renderCompara() {
+  const grupos = cmp.ambiente === 'ambas' ? (cmp.dados?.grupos || []) : [];
+  const selG = $('#cmp-grupo');
+  selG.classList.toggle('hidden', grupos.length < 2);
+  if (grupos.length > 1) {
+    selG.innerHTML = grupos.map(g =>
+      `<option value="${escapeHtml(g)}" ${g === cmp.dados.grupo ? 'selected' : ''}>Grupo ${escapeHtml(g.slice(0, -1))}</option>`).join('');
+  }
   const box = $('#cmp-conteudo');
   const selo = $('#cmp-selo');
   $('#cmp-rodar-topo').disabled = cmp.rodando;
@@ -13232,8 +13248,8 @@ function renderCompara() {
   if (cmp.rodando) {
     selo.textContent = '';
     box.innerHTML = `<div class="bg-white rounded-lg border border-slate-200 p-10 text-center">
-      <p class="text-slate-600">Lendo SX2, SX3 e SX6 na base…</p>
-      <p class="text-slate-400 text-xs mt-1">São quatro consultas de leitura. Pode levar alguns segundos.</p></div>`;
+      <p class="text-slate-600">Lendo SX2, SX3 e SX6 ${cmp.ambiente === 'ambas' ? 'nas duas bases' : 'na base'}…</p>
+      <p class="text-slate-400 text-xs mt-1">São só consultas de leitura. Pode levar alguns segundos.</p></div>`;
     return;
   }
   const d = cmp.dados;
@@ -13250,9 +13266,12 @@ function renderCompara() {
     box.innerHTML = blocoErro('Não foi possível comparar', { message: d.erro }, rodaCompara);
     return;
   }
-  const amb = AMB[d.ambiente] || AMB.producao;
+  const ambas = d.ambiente === 'ambas';
+  const amb = ambas ? { label: 'Testes × Produção', cls: 'bg-slate-100 text-slate-700' }
+    : (AMB[d.ambiente] || AMB.producao);
   selo.innerHTML = `<span class="px-2 py-0.5 rounded-full text-xs ${amb.cls}">${escapeHtml(amb.label)}</span>
-    <span class="ml-2">${escapeHtml(d.environment || '')} · ${d.empresas.length} empresa(s) ·
+    <span class="ml-2">${escapeHtml(d.environment || '')} · ${ambas
+      ? `grupo ${escapeHtml(d.grupo.slice(0, -1))}` : `${d.empresas.length} empresa(s)`} ·
     lido ${new Date((d.lido_em_ts || 0) * 1000).toLocaleString('pt-BR')} em ${(d.duracao_ms / 1000).toFixed(1)}s</span>`;
 
   box.innerHTML = `
@@ -13270,18 +13289,19 @@ function cmpBlocoResumo(d) {
   const parcial = (d.sufixos_parciais || []).length;
   return `
     <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
-      ${kpi('Empresas', d.empresas.length, 'bg-totvs-blue text-totvs-petroleo')}
+      ${kpi(d.x2_total ? 'Tabelas comparadas' : 'Empresas', d.x2_total ? cmpNum(d.x2_total) : d.empresas.length, 'bg-totvs-blue text-totvs-petroleo')}
       ${kpi('Tabelas em falta', faltaX2, faltaX2 ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800')}
       ${kpi('Compart. divergente', modoX2, modoX2 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800')}
       ${kpi('Campos divergentes', campos, campos ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800')}
       ${kpi('Parâmetros divergentes', d.x6.length, d.x6.length ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800')}
     </div>
     <div class="mb-4 flex items-center gap-3 flex-wrap text-sm">
-      <label class="flex items-center gap-2"><input id="cmp-so-div" type="checkbox" ${cmp.soDiverg ? 'checked' : ''} class="rounded">
-        <span>Só o que diverge</span></label>
+      ${d.x2_total ? '<span class="text-slate-500">Só o que diverge entre as bases</span>'
+        : `<label class="flex items-center gap-2"><input id="cmp-so-div" type="checkbox" ${cmp.soDiverg ? 'checked' : ''} class="rounded">
+        <span>Só o que diverge</span></label>`}
       <input id="cmp-busca" value="${escapeHtml(cmp.busca)}" placeholder="filtrar tabela, campo ou parâmetro"
         class="px-2 py-1 text-sm border border-slate-300 rounded-md w-64">
-      <span class="text-xs text-slate-400">${d.empresas.map(e =>
+      <span class="text-xs text-slate-400">${d.x2_total ? '' : d.empresas.map(e =>
         `<b class="font-mono">${escapeHtml(e.sufixo)}</b> ${escapeHtml(cmpNomeEmpresa(e))}`).join(' · ')}</span>
     </div>
     ${parcial ? `<div class="mb-4 px-4 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
@@ -13324,7 +13344,7 @@ function cmpBlocoX2(d) {
     const diverge = t.falta_em.length || t.modo_diverge;
     const chave = `${t.chave} ${t.nome} ${t.arquivo}`.toUpperCase();
     const sit = t.falta_em.length
-      ? `só em ${t.presentes.map(s => s.slice(0, -1)).join(', ')}`
+      ? `só em ${t.presentes.map(s => cmpCod(d, s)).join(', ')}`
       : (t.modo_diverge ? 'compartilhamento diferente' : 'igual');
     return `<tr data-cmp-linha="${escapeHtml(chave)}" data-cmp-div="${diverge ? 1 : 0}"
         class="border-t border-slate-100 hover:bg-slate-50/60 ${cmp.soDiverg && !diverge ? 'hidden' : ''}">
@@ -13334,16 +13354,16 @@ function cmpBlocoX2(d) {
       ${d.empresas.map(e => {
         const v = t.empresas[e.sufixo];
         return `<td class="px-2 py-1.5 text-center">${v === undefined
-          ? '<span class="text-rose-500 font-semibold" title="não existe nesta empresa">—</span>'
+          ? '<span class="text-rose-500 font-semibold" title="não existe aqui">—</span>'
           : `<span class="font-mono text-xs ${t.modo_diverge ? 'text-amber-700 font-semibold' : 'text-slate-500'}">${escapeHtml(v)}</span>`}</td>`;
       }).join('')}
       <td class="px-3 py-1.5 text-xs ${t.falta_em.length ? 'text-rose-700 font-medium'
         : t.modo_diverge ? 'text-amber-700' : 'text-slate-400'}">${escapeHtml(sit)}</td>
     </tr>`;
   }).join('');
-  return cmpCaixa('x2', 'SX2 · Tabelas por empresa',
+  return cmpCaixa('x2', d.x2_total ? 'SX2 · Tabelas por base' : 'SX2 · Tabelas por empresa',
     'a célula mostra o compartilhamento (empresa · unidade · filial); — é tabela ausente',
-    `divergem ${cmpNum(d.x2.filter(t => t.falta_em.length || t.modo_diverge).length)} de ${cmpPlural(d.x2.length, 'tabela', 'tabelas')}`,
+    `divergem ${cmpNum(d.x2.filter(t => t.falta_em.length || t.modo_diverge).length)} de ${cmpPlural(d.x2_total || d.x2.length, 'tabela', 'tabelas')}`,
     () => `<table class="w-full text-sm" data-cmp-tab="x2">
       <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
         ${cmpTh(d, ['Tabela', 'Nome', 'Arquivo']).replace('</tr>', '<th class="px-3 py-2 text-left">Situação</th></tr>')}
@@ -13375,7 +13395,7 @@ function cmpBlocoX3(d) {
           return `<td class="px-2 py-1.5 text-center font-mono text-xs">${v
             ? `<span class="${c.formato_diverge ? 'text-amber-700 font-semibold' : 'text-slate-500'}"
                 >${escapeHtml(`${v.tipo}/${v.tamanho}${Number(v.decimal) ? ',' + v.decimal : ''}`)}</span>`
-            : '<span class="text-rose-500 font-semibold" title="campo não existe nesta empresa">—</span>'}</td>`;
+            : '<span class="text-rose-500 font-semibold" title="campo não existe aqui">—</span>'}</td>`;
         }).join('')}
       </tr>`;
     }).join('');
@@ -13383,7 +13403,8 @@ function cmpBlocoX3(d) {
   }).join('');
   const nCampos = d.x3.reduce((a, t) => a + t.campos.length, 0);
   return cmpCaixa('x3', 'SX3 · Campos divergentes por tabela',
-    'a célula traz tipo/tamanho,decimal; — é campo que não existe naquela empresa. Só aparece o que diverge',
+    d.x2_total ? 'a célula traz tipo/tamanho,decimal; — é campo que não existe naquela base. Tabela que falta inteira numa base aparece só no SX2'
+      : 'a célula traz tipo/tamanho,decimal; — é campo que não existe naquela empresa. Só aparece o que diverge',
     `${cmpPlural(nCampos, 'campo', 'campos')} em ${cmpPlural(d.x3.length, 'tabela', 'tabelas')}`,
     () => `<table class="w-full text-sm" data-cmp-tab="x3">
       <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -13415,7 +13436,7 @@ function cmpBlocoX6(d) {
     ].filter(Boolean).join(' ');
     const detalhe = [
       x.falta_em.length
-        ? `<div class="text-rose-700">falta em ${escapeHtml(x.falta_em.map(f => f.slice(0, -1)).join(', '))}</div>` : '',
+        ? `<div class="text-rose-700">falta em ${escapeHtml(x.falta_em.map(f => cmpCod(d, f)).join(', '))}</div>` : '',
       x.compart_diverge
         ? `<div class="text-violet-800">${distintos(r => r.filial || 'todas').map(escapeHtml).join(' × ')}</div>` : '',
       x.conteudo_diverge
@@ -13485,8 +13506,13 @@ $('#cmp-rodar').addEventListener('click', rodaCompara);
 $('#cmp-ambiente').addEventListener('change', () => {
   cmp.ambiente = $('#cmp-ambiente').value; cmp.dados = null; renderCompara();
 });
+$('#cmp-grupo').addEventListener('change', () => { cmp.grupo = $('#cmp-grupo').value; rodaCompara(); });
 // Atalho da Estrutura: leva para a aba já rodando — é de lá que a dúvida nasce.
-$('#est-comparar').addEventListener('click', () => { setTab('compara'); rodaCompara(); });
+// O botão diz "Comparar empresas": nunca abre na comparação entre bases.
+$('#est-comparar').addEventListener('click', () => {
+  if (cmp.ambiente === 'ambas') cmp.ambiente = 'producao';
+  setTab('compara'); rodaCompara();
+});
 
 // ============================================================================
 //  ABA AUDITORIA DE TABELAS — compartilhamento (SX2) e volume, Teste × Produção
