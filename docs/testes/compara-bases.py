@@ -36,8 +36,8 @@ CFGS = {a: cfg(a) for a in ("teste", "producao")}
 m._cfg_ambiente = lambda c, a: CFGS.get(a)
 
 SUF = {"teste": ["010", "990"], "producao": ["010", "990"]}
-X2 = {"teste": ["SA1;-;Clientes;SA1010;C;C;C", "SB1;-;Produtos, e mais;SB1010;C;C;C", "ZT1;-;So teste;ZT1010;E;E;E"],
-      "producao": ["SA1;-;Clientes;SA1010;C;C;C", "SB1;-;Produtos, e mais;SB1010;E;E;E"]}
+X2 = {"teste": ["SA1;-;Clientes;SA1010;C;C;C;73", "SB1;-;Produtos, e mais;SB1010;C;C;C;4", "ZT1;-;So teste;ZT1010;E;E;E;0"],
+      "producao": ["SA1;-;Clientes;SA1010;C;C;C;73", "SB1;-;Produtos, e mais;SB1010;E;E;E;4"]}
 # A tabela ARQ existe de verdade e tem o mesmo nome do cabeçalho do CSV.
 MARCA = {"teste": ["ARQ;2;10", "SA1;3;111", "SB1;1;5", "ZT1;1;9"],
          "producao": ["ARQ;2;11", "SA1;2;222", "SB1;1;5"]}
@@ -71,7 +71,7 @@ def fake_post(url, json=None, **kw):
     elif "ORA_HASH" in sql:
         ls = ["ARQ;QTD;MARCA"] + MARCA[amb]
     elif "FROM SX2" in sql:
-        ls = ["CHAVE;EMP;NOME;ARQ;MODOEMP;MODOUN;MODO"] + X2[amb]
+        ls = ["CHAVE;EMP;NOME;ARQ;MODOEMP;MODOUN;MODO;MODULO"] + X2[amb]
     elif "FROM SX3" in sql:
         ls = ["ARQ;CAMPO;EMP;TIPO;TAM;DECIMAIS;TITULO"] + X3[amb]
     else:
@@ -93,6 +93,8 @@ confere(f"200 ({st} {d.get('error') or d.get('erro') or ''})", st == 200)
 confere("colunas", [e["sufixo"] for e in d["empresas"]] == ["teste", "producao"])
 confere("grupo sem a 99", d["grupo"] == "010" and d["grupos"] == ["010"])
 confere("x2 só divergentes", [t["chave"] for t in d["x2"]] == ["SB1", "ZT1"] and d["x2_total"] == 3)
+confere("módulo no SX3 vem do SX2", [t["modulo"] for t in d["x3"]] == ["0", "73"])
+confere("módulos só dos divergentes", d["modulos"] == {"0": "Sem módulo", "4": "EST · Estoque e Custos", "73": "CRM · Relacionamento com o Cliente"})
 confere("x2 falta", d["x2"][1]["falta_em"] == ["producao"])
 confere("x3 tabelas", [t["arquivo"] for t in d["x3"]] == ["ARQ", "SA1"])
 confere("x3 campos", [c["campo"] for c in d["x3"][1]["campos"]] == ["A1_NOME", "A1_XZZ"])

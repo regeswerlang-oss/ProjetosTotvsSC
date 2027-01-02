@@ -7535,6 +7535,44 @@ CMP_SQL_SUFIXOS = ("SELECT TABLE_NAME AS TABELA FROM ALL_TABLES "
                    "OR TABLE_NAME LIKE 'SX6%' ORDER BY TABLE_NAME")
 
 
+# X2_MODULO é só o número. Entram aqui os que dá para afirmar; o resto a tela
+# mostra como "Módulo NN" em vez de um nome adivinhado.
+CMP_MODULOS = {
+    1: "ATF · Ativo Fixo", 2: "COM · Compras", 4: "EST · Estoque e Custos",
+    5: "FAT · Faturamento", 6: "FIN · Financeiro", 7: "GPE · Gestão de Pessoal",
+    9: "FIS · Livros Fiscais", 10: "PCP · Planejamento da Produção", 11: "VEI · Veículos",
+    12: "LOJ · Controle de Lojas", 13: "TMK · Call Center", 14: "OFI · Oficina",
+    16: "PON · Ponto Eletrônico", 17: "EIC · Importação", 19: "MNT · Manutenção de Ativos",
+    20: "RSP · Recrutamento e Seleção", 21: "QIE · Inspeção de Entradas", 22: "QMT · Metrologia",
+    24: "QDO · Controle de Documentos", 25: "QIP · Inspeção de Processos", 26: "TRM · Treinamento",
+    28: "TEC · Gestão de Serviços", 29: "EEC · Exportação", 30: "EFF · Financiamento Exportação",
+    31: "ECO · Contabilização do Comércio Exterior", 33: "PLS · Plano de Saúde",
+    34: "CTB · Contabilidade Gerencial", 35: "MDT · Medicina e Segurança do Trabalho",
+    36: "QNC · Não Conformidades", 37: "QAD · Auditoria da Qualidade",
+    39: "OMS · Distribuição", 40: "CSA · Cargos e Salários", 42: "WMS · Armazém",
+    43: "TMS · Transporte", 44: "PMS · Gestão de Projetos", 45: "CDA · Direitos Autorais",
+    46: "ACD · Coletores de Dados", 49: "GE · Gestão Educacional", 50: "EDC · Drawback",
+    51: "HSP · Gestão Hospitalar", 53: "APD · Avaliação de Desempenho", 56: "SGA · Gestão Ambiental",
+    57: "PCO · Planejamento Orçamentário", 59: "GAC · Acervos", 64: "APT · Processos Trabalhistas",
+    67: "AGR · Agroindústria", 69: "GCT · Gestão de Contratos", 70: "ORG · Arquitetura Organizacional",
+    73: "CRM · Relacionamento com o Cliente", 76: "JURI · Gestão Jurídica", 77: "PFS · Pré-faturamento de Serviços",
+    78: "GFE · Frete Embarcador", 79: "SFC · Chão de Fábrica", 84: "TAF · Automação Fiscal",
+    85: "ESS · Comércio Exterior de Serviços", 87: "GCP · Gestão de Compras Públicas",
+    88: "GTP · Transporte de Passageiros", 89: "TUR · Turismo",
+}
+
+
+def _cmp_modulos(x2, x3):
+    """Carimba o módulo (do SX2) nas tabelas do SX3 e devolve {código: nome} dos
+    que aparecem. O SX3 não guarda o módulo, e o SX6 também não."""
+    de = {t["chave"]: t["modulo"] for t in x2}
+    for t in x3:
+        t["modulo"] = de.get(t["arquivo"], "0")
+    usados = {t["modulo"] for t in x2} | {t["modulo"] for t in x3}
+    return {m: "Sem módulo" if m == "0" else CMP_MODULOS.get(int(m), f"Módulo {m}")
+            for m in usados}
+
+
 def _cmp_union(sufixos, corpo):
     return "\n  UNION ALL\n".join(corpo(s) for s in sufixos)
 
@@ -7543,10 +7581,11 @@ def _cmp_sql_x2(sufixos):
     corpo = lambda s: (
         f"  SELECT '{s}' AS EMP, RTRIM(X2_CHAVE) AS CHAVE, RTRIM(X2_NOME) AS NOME, "
         f"RTRIM(X2_ARQUIVO) AS ARQ, RTRIM(X2_MODOEMP) AS MODOEMP, "
-        f"RTRIM(X2_MODOUN) AS MODOUN, RTRIM(X2_MODO) AS MODO "
+        f"RTRIM(X2_MODOUN) AS MODOUN, RTRIM(X2_MODO) AS MODO, "
+        f"TO_CHAR(X2_MODULO) AS MODULO "
         f"FROM SX2{s} WHERE D_E_L_E_T_ = ' '")
     return ("WITH T AS (\n" + _cmp_union(sufixos, corpo) + "\n)\n"
-            "SELECT CHAVE, EMP, NOME, ARQ, MODOEMP, MODOUN, MODO FROM T "
+            "SELECT CHAVE, EMP, NOME, ARQ, MODOEMP, MODOUN, MODO, MODULO FROM T "
             "ORDER BY CHAVE, EMP")
 
 
@@ -7599,7 +7638,11 @@ def _cmp_agrega_x2(linhas, sufixos):
         if not chave:
             continue
         it = itens.setdefault(chave, {"chave": chave, "nome": _cmp_cel(ln, 2),
-                                      "arquivo": _cmp_cel(ln, 3), "empresas": {}})
+                                      "arquivo": _cmp_cel(ln, 3), "modulo": "0",
+                                      "empresas": {}})
+        mod = _cmp_cel(ln, 7)
+        if it["modulo"] == "0" and mod.isdigit():
+            it["modulo"] = str(int(mod))
         it["empresas"][_cmp_cel(ln, 1)] = (_cmp_cel(ln, 4) + _cmp_cel(ln, 5)
                                            + _cmp_cel(ln, 6))
         it["nome"] = it["nome"] or _cmp_cel(ln, 2)
@@ -7849,6 +7892,10 @@ def _cmp_entre_bases(customer, grupo):
                 for t in x3:
                     t["campos"] = [c for c in t["campos"] if c["falta_em"] or c["formato_diverge"]]
                 x3 = [t for t in x3 if t["campos"]]
+            div2 = [t for t in x2 if t["falta_em"] or t["modo_diverge"]]
+            modulos = _cmp_modulos(x2, x3)
+            modulos = {m: n for m, n in modulos.items()
+                       if m in {t["modulo"] for t in div2 + x3}}
             x6l = nas_duas(pool, _aud_sql_x6(suf, "oracle"), "o SX6")
             x6 = _cmp_x6_bases(_cmp_agrega_x6(
                 [[]] + [[r["param"], b, r["fil"], r["tipo"], r["conteudo"], r["descricao"]]
@@ -7867,7 +7914,7 @@ def _cmp_entre_bases(customer, grupo):
         "sufixos_parciais": sorted(set(achados["teste"][1]) | set(achados["producao"][1])),
         # Só o que diverge: são ~11 mil tabelas, e as iguais pesariam na tela à toa.
         "x2_total": len(x2),
-        "x2": [t for t in x2 if t["falta_em"] or t["modo_diverge"]],
+        "x2": div2, "modulos": modulos,
         "x3": x3, "x6": x6,
     })
 
@@ -7913,6 +7960,7 @@ def api_estrutura_comparar(customer):
         x2 = _cmp_agrega_x2(roda(_cmp_sql_x2(sufixos), "o SX2"), sufixos)
         x3 = _cmp_agrega_x3(roda(_cmp_sql_x3(sufixos), "o SX3"), sufixos)
         x6 = _cmp_agrega_x6(roda(_cmp_sql_x6(sufixos), "o SX6"), sufixos)
+        modulos = _cmp_modulos(x2, x3)
     except requests.RequestException as e:
         return _err(502, f"Falha ao chamar a base: {type(e).__name__}. "
                          f"Timeout do ambiente = {cfg.get('timeout_s')}s.")
@@ -7928,7 +7976,7 @@ def api_estrutura_comparar(customer):
         "duracao_ms": int((time.time() - ini) * 1000),
         # sufixo 010 = grupo de empresas 01; o nome vem do SM0 que a aba já tem.
         "empresas": [{"sufixo": s, "codigo": s[:-1]} for s in sufixos],
-        "sufixos_parciais": parciais,
+        "sufixos_parciais": parciais, "modulos": modulos,
         "x2": x2, "x3": x3, "x6": x6,
     })
 

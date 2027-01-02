@@ -13194,13 +13194,13 @@ $('#est-tabela-nova').addEventListener('click', () => estModalTabela(null));
 // campos divergentes, e despejar isso de cara não é leitura, é rolagem. O bloco
 // recolhido nem gera DOM — o custo some junto com a tela.
 const cmp = { customer: null, ambiente: 'ambas', grupo: '', dados: null, rodando: false,
-              soDiverg: true, busca: '', abertas: new Set(['x2']) };
+              soDiverg: true, busca: '', sit: '', modulo: '', abertas: new Set(['x2']) };
 
 function initCompara() {
   const cli = state.selected?.cli;
   $('#cmp-cliente-nome').textContent =
     (state.selected?.projeto?.nome_cliente_projeto || '').trim() || cli || '—';
-  if (cmp.customer !== cli) { cmp.customer = cli; cmp.dados = null; cmp.grupo = ''; cmp.abertas = new Set(['x2']); }
+  if (cmp.customer !== cli) { cmp.customer = cli; cmp.dados = null; cmp.grupo = ''; cmp.sit = ''; cmp.modulo = ''; cmp.busca = ''; cmp.abertas = new Set(['x2']); }
   $('#cmp-ambiente').value = cmp.ambiente;
   renderCompara();
 }
@@ -13274,8 +13274,12 @@ function renderCompara() {
       ? `grupo ${escapeHtml(d.grupo.slice(0, -1))}` : `${d.empresas.length} empresa(s)`} ·
     lido ${new Date((d.lido_em_ts || 0) * 1000).toLocaleString('pt-BR')} em ${(d.duracao_ms / 1000).toFixed(1)}s</span>`;
 
+  // Leitura nova pode não ter mais o módulo ou a situação escolhidos.
+  if (cmp.modulo && !(d.modulos || {})[cmp.modulo]) cmp.modulo = '';
+  if (cmp.sit && !cmpSituacoes(d).some(([v]) => v === cmp.sit)) cmp.sit = '';
   box.innerHTML = `
     ${cmpBlocoResumo(d)}
+    ${cmpBlocoFiltros(d)}
     ${cmpBlocoX2(d)}
     ${cmpBlocoX3(d)}
     ${cmpBlocoX6(d)}`;
@@ -13295,19 +13299,77 @@ function cmpBlocoResumo(d) {
       ${kpi('Campos divergentes', campos, campos ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800')}
       ${kpi('Parâmetros divergentes', d.x6.length, d.x6.length ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800')}
     </div>
-    <div class="mb-4 flex items-center gap-3 flex-wrap text-sm">
-      ${d.x2_total ? '<span class="text-slate-500">Só o que diverge entre as bases</span>'
-        : `<label class="flex items-center gap-2"><input id="cmp-so-div" type="checkbox" ${cmp.soDiverg ? 'checked' : ''} class="rounded">
-        <span>Só o que diverge</span></label>`}
-      <input id="cmp-busca" value="${escapeHtml(cmp.busca)}" placeholder="filtrar tabela, campo ou parâmetro"
-        class="px-2 py-1 text-sm border border-slate-300 rounded-md w-64">
-      <span class="text-xs text-slate-400">${d.x2_total ? '' : d.empresas.map(e =>
-        `<b class="font-mono">${escapeHtml(e.sufixo)}</b> ${escapeHtml(cmpNomeEmpresa(e))}`).join(' · ')}</span>
-    </div>
     ${parcial ? `<div class="mb-4 px-4 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
       Sufixos ignorados por não terem os três dicionários (SX2, SX3 e SX6):
       <b class="font-mono">${d.sufixos_parciais.map(escapeHtml).join(', ')}</b>.
       Normalmente é sobra de migração — mas confira antes de concluir que a empresa não existe.</div>` : ''}`;
+}
+
+// ── Filtros: situação · módulo · texto ─────────────────────────────────────
+// A conta sai dos DADOS, não das linhas da tela: bloco recolhido não tem linha,
+// e é justamente nele que o número precisa aparecer.
+/** Situação de um item: 'falta:<coluna>' para cada base/empresa em que ele não
+ *  existe e 'dif' quando existe, mas com formato, compartilhamento ou conteúdo
+ *  diferente. */
+const cmpSits = (x) => [...x.falta_em.map(s => `falta:${s}`),
+  ...(x.modo_diverge || x.formato_diverge || x.compart_diverge || x.conteudo_diverge ? ['dif'] : [])];
+
+/** Opções de situação. Com duas colunas, "falta em Produção" se lê melhor como
+ *  "só em Testes". */
+function cmpSituacoes(d) {
+  const e = d.empresas;
+  const falta = e.length === 2
+    ? [[`falta:${e[1].sufixo}`, `Só em ${e[0].codigo}`], [`falta:${e[0].sufixo}`, `Só em ${e[1].codigo}`]]
+    : e.map(x => [`falta:${x.sufixo}`, `Falta em ${x.codigo}`]);
+  return [['', 'Todas'], ...falta, ['dif', 'Diferentes']];
+}
+
+/** Cada linha filtrável, na mesma forma que os data-* da tela. O parâmetro não
+ *  tem módulo no dicionário (mod = null). */
+function cmpItens(d) {
+  const it = (bloco, chave, x, mod) => ({ bloco, chave: chave.toUpperCase(), sits: cmpSits(x), mod });
+  return [
+    ...d.x2.map(t => it('x2', `${t.chave} ${t.nome} ${t.arquivo}`, t, t.modulo)),
+    ...d.x3.flatMap(t => t.campos.map(c => it('x3', `${t.arquivo} ${c.campo} ${c.titulo || ''}`, c, t.modulo))),
+    ...d.x6.map(x => it('x6', `${x.param} ${x.descricao || ''}`, x, null)),
+  ];
+}
+
+/** `sem` deixa um filtro de fora: é assim que cada opção mostra quantos itens
+ *  apareceriam se fosse ela a escolhida. */
+function cmpPassa(i, sem) {
+  const alvo = cmp.busca.trim().toUpperCase();
+  return (!alvo || i.chave.includes(alvo))
+    && (!cmp.soDiverg || i.sits.length > 0)
+    && (sem === 'sit' || !cmp.sit || i.sits.includes(cmp.sit))
+    && (sem === 'modulo' || !cmp.modulo || i.mod === cmp.modulo);
+}
+
+const cmpAttrs = (chave, x, mod) => `data-cmp-linha="${escapeHtml(chave)}"
+  data-cmp-sit="${escapeHtml(cmpSits(x).join(' '))}" data-cmp-mod="${escapeHtml(mod ?? '')}"`;
+
+function cmpBlocoFiltros(d) {
+  const mods = Object.entries(d.modulos || {}).sort((a, b) =>
+    (a[0] === '0') - (b[0] === '0') || a[1].localeCompare(b[1], 'pt-BR'));
+  return `<div class="mb-4 flex items-center gap-2 flex-wrap text-sm">
+      ${cmpSituacoes(d).map(([v, rot]) => `<button type="button" data-cmp-fsit="${escapeHtml(v)}"
+        class="px-3 py-1 rounded-full border text-xs whitespace-nowrap">${escapeHtml(rot)}
+        <span data-cmp-n class="ml-1 opacity-70"></span></button>`).join('')}
+      <select id="cmp-modulo" title="Módulo da tabela (X2_MODULO)"
+        class="px-2 py-1 text-sm border border-slate-300 rounded-md bg-white max-w-xs">
+        <option value="">Todos os módulos</option>
+        ${mods.map(([m, nome]) => `<option value="${escapeHtml(m)}" data-nome="${escapeHtml(nome)}"
+          ${m === cmp.modulo ? 'selected' : ''}>${escapeHtml(nome)}</option>`).join('')}
+      </select>
+      <input id="cmp-busca" value="${escapeHtml(cmp.busca)}" placeholder="tabela, campo ou parâmetro"
+        class="px-2 py-1 text-sm border border-slate-300 rounded-md w-56">
+      ${d.x2_total ? '' : `<label class="flex items-center gap-2"><input id="cmp-so-div" type="checkbox"
+        ${cmp.soDiverg ? 'checked' : ''} class="rounded"><span>Só o que diverge</span></label>`}
+      <button type="button" id="cmp-limpar" class="px-2 py-1 text-xs text-slate-500 underline hidden">Limpar filtros</button>
+      <span class="text-xs text-slate-400">${d.x2_total ? '' : d.empresas.map(e =>
+        `<b class="font-mono">${escapeHtml(e.sufixo)}</b> ${escapeHtml(cmpNomeEmpresa(e))}`).join(' · ')}</span>
+      <span id="cmp-aviso-mod" class="text-xs text-slate-400 hidden">Parâmetro não tem módulo no dicionário: o SX6 fica de fora deste filtro.</span>
+    </div>`;
 }
 
 /** Cabeçalho comum: uma coluna por empresa, sempre na mesma ordem. */
@@ -13328,6 +13390,7 @@ function cmpCaixa(id, titulo, sub, conta, corpo) {
       <span class="text-slate-400 w-3 text-center">${aberta ? '▾' : '▸'}</span>
       <span class="font-totvs text-totvs-petroleo">${titulo}</span>
       <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600 whitespace-nowrap">${conta}</span>
+      <span data-cmp-vis="${id}" class="px-2 py-0.5 rounded-full text-xs bg-amber-100 text-amber-900 whitespace-nowrap hidden"></span>
       <span class="ml-2 text-xs text-slate-400 hidden lg:inline">${sub}</span>
       <span class="ml-auto text-xs text-slate-400 whitespace-nowrap">${aberta ? 'recolher' : 'expandir'}</span>
     </button>
@@ -13346,7 +13409,7 @@ function cmpBlocoX2(d) {
     const sit = t.falta_em.length
       ? `só em ${t.presentes.map(s => cmpCod(d, s)).join(', ')}`
       : (t.modo_diverge ? 'compartilhamento diferente' : 'igual');
-    return `<tr data-cmp-linha="${escapeHtml(chave)}" data-cmp-div="${diverge ? 1 : 0}"
+    return `<tr ${cmpAttrs(chave, t, t.modulo)}
         class="border-t border-slate-100 hover:bg-slate-50/60 ${cmp.soDiverg && !diverge ? 'hidden' : ''}">
       <td class="px-3 py-1.5 font-mono font-semibold">${escapeHtml(t.chave)}</td>
       <td class="px-3 py-1.5 text-slate-600">${escapeHtml(t.nome || '')}</td>
@@ -13382,11 +13445,12 @@ function cmpBlocoX3(d) {
     const cab = `<tr data-cmp-grupo="${escapeHtml(t.arquivo)}" class="bg-slate-50/80 border-t border-slate-200">
       <td colspan="${d.empresas.length + 2}" class="px-3 py-1.5">
         <span class="font-mono font-semibold">${escapeHtml(t.arquivo)}</span>
+        <span class="ml-2 text-xs text-slate-400">${escapeHtml((d.modulos || {})[t.modulo] || '')}</span>
         <span class="ml-2 text-xs text-slate-500">${t.ausentes} campo(s) ausente(s) ·
           ${t.formatos} com formato diferente</span></td></tr>`;
     const corpo = t.campos.map(c => {
       const chave = `${t.arquivo} ${c.campo} ${c.titulo || ''}`.toUpperCase();
-      return `<tr data-cmp-linha="${escapeHtml(chave)}" data-cmp-div="1"
+      return `<tr ${cmpAttrs(chave, c, t.modulo)}
           class="border-t border-slate-100 hover:bg-slate-50/60">
         <td class="px-3 py-1.5 pl-6 font-mono">${escapeHtml(c.campo)}</td>
         <td class="px-3 py-1.5 text-slate-600 text-xs">${escapeHtml(c.titulo || '')}</td>
@@ -13442,7 +13506,7 @@ function cmpBlocoX6(d) {
       x.conteudo_diverge
         ? `<div class="text-amber-900 font-mono">${distintos(r => (r.conteudo || '(vazio)').slice(0, 40)).map(escapeHtml).join(' × ')}</div>` : '',
     ].filter(Boolean).join('');
-    return `<tr data-cmp-linha="${escapeHtml(chave)}" data-cmp-div="1"
+    return `<tr ${cmpAttrs(chave, x, null)}
         class="border-t border-slate-100 align-top hover:bg-slate-50/60">
       <td class="px-3 py-1.5 font-mono font-semibold">${escapeHtml(x.param)}
         <span class="block font-sans font-normal text-[11px] text-slate-400">${escapeHtml(x.descricao || '')}</span></td>
@@ -13477,19 +13541,51 @@ function ligaCompara() {
   }));
   const div = $('#cmp-so-div');
   if (div) div.addEventListener('change', () => { cmp.soDiverg = div.checked; cmpFiltra(); });
-  const bus = $('#cmp-busca');
+  const bus = $('#cmp-busca'), mod = $('#cmp-modulo');
   // Filtra ESCONDENDO linha, não redesenhando: redesenhar a cada tecla recria o
   // input e o cursor volta para o começo da palavra.
-  if (bus) bus.addEventListener('input', () => { cmp.busca = bus.value; cmpFiltra(); });
+  bus.addEventListener('input', () => { cmp.busca = bus.value; cmpFiltra(); });
+  mod.addEventListener('change', () => { cmp.modulo = mod.value; cmpFiltra(); });
+  $$('#cmp-conteudo [data-cmp-fsit]').forEach(b => b.addEventListener('click', () => {
+    cmp.sit = b.dataset.cmpFsit; cmpFiltra();
+  }));
+  $('#cmp-limpar').addEventListener('click', () => {
+    cmp.sit = ''; cmp.modulo = ''; cmp.busca = ''; bus.value = ''; mod.value = ''; cmpFiltra();
+  });
   cmpFiltra();
 }
 
 function cmpFiltra() {
-  const alvo = cmp.busca.trim().toUpperCase();
+  const itens = cmpItens(cmp.dados);
+  const ativo = !!(cmp.sit || cmp.modulo || cmp.busca.trim());
+  // Quantos cada opção traria, respeitando os OUTROS filtros.
+  const porSit = {}, porMod = {}, visiveis = { x2: 0, x3: 0, x6: 0 };
+  itens.forEach(i => {
+    if (cmpPassa(i, 'sit')) ['', ...i.sits].forEach(s => { porSit[s] = (porSit[s] || 0) + 1; });
+    if (i.mod !== null && cmpPassa(i, 'modulo')) porMod[i.mod] = (porMod[i.mod] || 0) + 1;
+    if (cmpPassa(i)) visiveis[i.bloco]++;
+  });
+  $$('#cmp-conteudo [data-cmp-fsit]').forEach(b => {
+    const on = b.dataset.cmpFsit === cmp.sit;
+    b.setAttribute('aria-pressed', on);
+    ['bg-totvs-blue', 'text-totvs-petroleo', 'font-semibold', 'border-totvs-blue'].forEach(c => b.classList.toggle(c, on));
+    ['border-slate-300', 'text-slate-500'].forEach(c => b.classList.toggle(c, !on));
+    b.querySelector('[data-cmp-n]').textContent = cmpNum(porSit[b.dataset.cmpFsit] || 0);
+  });
+  $$('#cmp-modulo option[data-nome]').forEach(o => {
+    o.textContent = `${o.dataset.nome} (${cmpNum(porMod[o.value] || 0)})`;
+  });
+  $$('#cmp-conteudo [data-cmp-vis]').forEach(n => {
+    n.classList.toggle('hidden', !ativo);
+    n.textContent = `no filtro: ${cmpNum(visiveis[n.dataset.cmpVis])}`;
+  });
+  $('#cmp-limpar').classList.toggle('hidden', !ativo);
+  $('#cmp-aviso-mod').classList.toggle('hidden', !cmp.modulo);
+
   $$('#cmp-conteudo tr[data-cmp-linha]').forEach(tr => {
-    const casa = !alvo || tr.dataset.cmpLinha.includes(alvo);
-    const passa = casa && (!cmp.soDiverg || tr.dataset.cmpDiv === '1');
-    tr.classList.toggle('hidden', !passa);
+    const i = { chave: tr.dataset.cmpLinha, sits: tr.dataset.cmpSit.split(' ').filter(Boolean),
+                mod: tr.dataset.cmpMod };
+    tr.classList.toggle('hidden', !cmpPassa(i));
   });
   // Cabeçalho de tabela do SX3 some junto quando não sobrou campo visível.
   $$('#cmp-conteudo tr[data-cmp-grupo]').forEach(tr => {
@@ -13504,7 +13600,7 @@ function cmpFiltra() {
 $('#cmp-rodar-topo').addEventListener('click', rodaCompara);
 $('#cmp-rodar').addEventListener('click', rodaCompara);
 $('#cmp-ambiente').addEventListener('change', () => {
-  cmp.ambiente = $('#cmp-ambiente').value; cmp.dados = null; renderCompara();
+  cmp.ambiente = $('#cmp-ambiente').value; cmp.dados = null; cmp.sit = ''; cmp.modulo = ''; renderCompara();
 });
 $('#cmp-grupo').addEventListener('change', () => { cmp.grupo = $('#cmp-grupo').value; rodaCompara(); });
 // Atalho da Estrutura: leva para a aba já rodando — é de lá que a dúvida nasce.

@@ -128,3 +128,14 @@ ser o padrão; comparar empresas da mesma base continua igual.
   há mais de um em comum.
 
 Testes: `docs/testes/compara-bases.py` e `docs/testes/compara-front.js`.
+
+### Filtros (02/01/2027)
+
+Situação (*Só em Testes*, *Só em Produção*, *Diferentes*; entre empresas vira
+*Falta em 01*…), módulo e texto, valendo para os três blocos ao mesmo tempo. Cada
+opção mostra quantos itens traria com os outros filtros aplicados, e o bloco
+recolhido também informa quantos sobraram.
+
+O módulo vem do `X2_MODULO` da tabela: o SX3 herda dela e o SX6 não tem módulo,
+então fica de fora desse filtro (a tela avisa). Código sem nome conhecido aparece
+como `Módulo NN`.
