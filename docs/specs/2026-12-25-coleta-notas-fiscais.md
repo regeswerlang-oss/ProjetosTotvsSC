@@ -99,3 +99,7 @@ código de produto, F24) e `op` (perfil de operação das regras aplicadas: F2D 
 quer dizer sem perfil no cadastro; chave ausente, tabela não lida. O perfil de todos (`TPP001`) não entra.
 Os nomes ficam em `fat_docs` (`prt`/`F20`); o código se repete entre os tipos (02 cliente, 03 operação, 04 produto).
 O código em `bruto.tribGen` (`F2D_TRIB`) é a regra aplicada (`F2B_REGRA`); a descrição está em `fat_docs` (`prt`/`F2B`).
+
+**Base limpa (01/01/2027):** nota que sai da SF2 fica `excluida`. Se o número voltar, é outra nota: o que veio do
+XML e o retorno do TSS da antiga não passam para ela, e o XML é buscado de novo. Leitura de contratos sem nenhuma
+linha também grava coleta, para o painel não seguir mostrando contratos que já não existem.
