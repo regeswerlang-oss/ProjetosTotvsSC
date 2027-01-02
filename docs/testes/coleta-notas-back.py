@@ -182,8 +182,11 @@ def tabelas(amb):
     return len(sqls), set(re.findall(r'totvs\.(\w+)', ' '.join(sqls)))
 
 
-confere('base de testes em tabelas próprias', tabelas('teste') == (6, {'fat_notas_teste', 'fat_docs_teste'}), tabelas('teste'))
-confere('produção segue nas dela', tabelas('producao') == (6, {'fat_notas', 'fat_docs'}), tabelas('producao'))
+confere('base de testes em tabelas próprias', tabelas('teste') == (7, {'fat_notas_teste', 'fat_docs_teste'}), tabelas('teste'))
+confere('produção segue nas dela', tabelas('producao') == (7, {'fat_notas', 'fat_docs'}), tabelas('producao'))
+# Base limpa: número que volta é outra nota, e contrato vazio também é leitura
+confere('nota excluída não passa o XML para a nova', "fat_notas.situacao <> 'excluida'" in ns['FAT_TEM_XML'] and "<> 'excluida' then fat_notas.bruto->'monitor'" in ns['_fat_set']())
+confere('sem contratos grava coleta vazia', 'if pls is not None:\n                _ctr_gravar_coleta(FAT' in src)
 u = {'url_rest': 'https://x/rest/tscmonit'}
 confere('URL dos fontes', ns['_trans_url'](u) == 'https://x/rest/tsctrans'
         and ns['_trans_url'](u, 'TSCTSSREST') == 'https://x/rest/tsctss')

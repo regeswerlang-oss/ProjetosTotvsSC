@@ -17895,8 +17895,10 @@ FAT_COLS = ("id", "tipo", "serie", "numero", "emissao", "cnpj", "cliente", "uf",
 
 # O que o XML da nota já preencheu (ver fat-app.js do painel) vale mais que o livro
 # da SF2: a releitura só mexe no resto, salvo se o valor da nota mudou.
+# Nota excluída que volta é outra nota com o mesmo número (base limpa e numeração
+# reiniciada): nada da antiga, nem XML nem retorno do TSS, vale para ela.
 FAT_DO_XML = ("emissao", "cnpj", "cliente", "uf", "servico", "regime", "liquido", "competencia", "rps", "chave")
-FAT_TEM_XML = "(fat_notas.bruto ? 'amb' and fat_notas.valor = excluded.valor)"
+FAT_TEM_XML = "(fat_notas.bruto ? 'amb' and fat_notas.valor = excluded.valor and fat_notas.situacao <> 'excluida')"
 
 
 def _fat_set():
@@ -17906,7 +17908,8 @@ def _fat_set():
         f"trib=case when {FAT_TEM_XML} then excluded.trib || fat_notas.trib else excluded.trib end",
         # `monitor` vem do TSS, não da SF2: atravessa a releitura.
         f"bruto=case when {FAT_TEM_XML} then fat_notas.bruto || excluded.bruto else "
-        "jsonb_strip_nulls(jsonb_build_object('monitor', fat_notas.bruto->'monitor')) || excluded.bruto end"])
+        "jsonb_strip_nulls(jsonb_build_object('monitor', case when fat_notas.situacao <> 'excluida' "
+        "then fat_notas.bruto->'monitor' end)) || excluded.bruto end"])
 
 
 def _fat_sufixo(amb):
@@ -17933,6 +17936,11 @@ def _fat_gravar(notas, docs, desde, amb):
             cur.execute(f"""update totvs.fat_notas{x} set situacao='excluida', atualizado_em=now()
                             where origem='protheus' and emissao >= %s and situacao <> 'excluida'
                               and id not like 'prt-xml-%%' and not (id = any(%s))""", (_fat_dt(desde), [n["id"] for n in notas]))
+            # E o XML dela deixa de contar como lido, para ser buscado de novo se o número voltar.
+            cur.execute(f"""update totvs.fat_docs{x} d set data = d.data || '{{"sit":"excluida"}}'::jsonb
+                            from totvs.fat_notas{x} n
+                            where d.col='xml' and n.id = d.id and n.situacao='excluida'
+                              and d.data->>'sit' is distinct from 'excluida'""")
             execute_values(cur, f"""insert into totvs.fat_docs{x}(col, id, data, updated_at, updated_by) values %s
                 on conflict (col, id) do update set data=excluded.data, updated_at=now(), updated_by='coleta'""",
                 [(c, i, json.dumps(d, ensure_ascii=False)) for c, i, d in docs],
@@ -18140,7 +18148,8 @@ def api_cron_coleta_notas():
             t0 = time.time()
             linhas = ler(_ctr_sql(s))
             pls = _ctr_parse_protheus(linhas)
-            if pls:
+            # Lista vazia também vale: depois da limpeza da base não há contrato.
+            if pls is not None:
                 _ctr_gravar_coleta(FAT_CUSTOMER, amb, pls, "rest",
                                    duracao_ms=int((time.time() - t0) * 1000), linhas=len(linhas) - 1)
                 contratos = len(pls)
